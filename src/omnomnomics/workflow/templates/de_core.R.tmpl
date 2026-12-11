@@ -490,7 +490,15 @@ dds <- DESeq2::DESeqDataSetFromMatrix(
   design = design_formula
 )
 dds <- DESeq2::DESeq(dds, fitType = deseq_fit_type, sfType = deseq_sf_type, parallel = deseq_parallel)
-vst_obj <- DESeq2::vst(dds, blind = vst_blind)
+vst_nsub <- 1000L
+vst_eligible_genes <- sum(rowMeans(DESeq2::counts(dds, normalized = TRUE)) > 5)
+vst_obj <- if (vst_eligible_genes >= vst_nsub) {
+  DESeq2::vst(dds, blind = vst_blind, nsub = vst_nsub)
+} else {
+  message("Using varianceStabilizingTransformation for QC: ", vst_eligible_genes,
+          " genes have mean normalized count > 5 (vst requires ", vst_nsub, ").")
+  DESeq2::varianceStabilizingTransformation(dds, blind = vst_blind)
+}
 results_names_tbl <- data.frame(
   coefficient = DESeq2::resultsNames(dds),
   stringsAsFactors = FALSE

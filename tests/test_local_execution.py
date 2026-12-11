@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -303,6 +304,46 @@ class LocalWorkflowTests(LibraryFixture):
         self.assertTrue(marker.exists())
         self.assertEqual(source.read_bytes(), before)
         self.assertFalse((self.project / "filtered_BAM").exists())
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Requires R")
+    def test_rna_de_from_counts_with_fewer_than_1000_genes(self):
+        packages = 'c("DESeq2", "ggplot2", "pheatmap", "matrixStats", "RColorBrewer")'
+        check = subprocess.run(
+            ["Rscript", "--vanilla", "-e", f"stopifnot(all(vapply({packages}, requireNamespace, TRUE, quietly=TRUE)))"],
+            capture_output=True, timeout=60,
+        )
+        if check.returncode:
+            self.skipTest("Requires the RNA DE R packages")
+
+        samples = [f"{group}{rep}" for group in ("A", "B") for rep in range(1, 4)]
+        metadata = self.project / "metadata.tsv"
+        metadata.write_text("filename\tlibrary\tcondition\n" + "".join(
+            f"{sample}\t{sample}\t{sample[0]}\n" for sample in samples
+        ))
+        de_dir = self.project / "DE_calling"
+        de_dir.mkdir()
+        counts = de_dir / f"{self.project.name}.raw_read_quant.table.txt"
+        rng = random.Random(550936)
+        with counts.open("w") as handle:
+            handle.write("\t".join(["Geneid", *samples]) + "\n")
+            for gene in range(180):
+                mean = rng.uniform(30, 500)
+                values = [str(int(rng.gammavariate(5, mean * (3 if gene < 60 and sample[0] == "B" else 1) / 5)))
+                          for sample in samples]
+                handle.write("\t".join([f"Gene{gene}", *values]) + "\n")
+        original_counts = counts.read_bytes()
+        de_config = self.project / "de.yaml"
+        de_config.write_text("version: 1\nenrichment:\n  enabled: false\n")
+
+        result = self.invoke_assay(
+            "rna", "12", "-m", str(metadata), "--sample-name", "library", "--sample-type", "condition",
+            "--de-columns", "condition", "--de-config", str(de_config), memory="12GiB",
+        )
+        self.assertIn("Using varianceStabilizingTransformation for QC", result)
+        self.assertTrue((de_dir / "qc/vst_matrix.tsv").is_file())
+        self.assertTrue((de_dir / "results/contrast_summary.tsv").is_file())
+        self.assertTrue((de_dir / f"{self.project.name}.results.zip").is_file())
+        self.assertEqual(counts.read_bytes(), original_counts)
 
     def test_chip_import_and_index_use_local_resources(self):
         source = self.bam("facility.filtered.bam", folder="filtered_BAM")
