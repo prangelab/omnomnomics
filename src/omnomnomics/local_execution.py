@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,11 +24,16 @@ LOCAL_FLAGS = {
     "local_limits": "limits",
 }
 SCOPE_ENV = "OMNOMNOMICS_LOCAL_SCOPE"
+SCOPE_STATE_ENV = "OMNOMNOMICS_LOCAL_SCOPE_STATE"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 MIB = 1024 ** 2
 
 
 class ExecutionError(ValueError):
+    pass
+
+
+class MemoryScopeUnavailable(ExecutionError):
     pass
 
 
@@ -91,9 +97,9 @@ class LocalBudget:
         memory_mib = int(memory[1]) * (1024 if memory[2].lower() == "gib" else 1)
         if memory_mib < 1024:
             raise ExecutionError("Local memory must be at least 1GiB, including controller overhead.")
-        limits = values.get("limits", "strict")
-        if limits not in ("strict", "planned"):
-            raise ExecutionError("Local limits must be strict or planned.")
+        limits = values.get("limits", "auto")
+        if limits not in ("auto", "strict", "planned"):
+            raise ExecutionError("Local limits must be auto, strict, or planned.")
         overrides = values.get("step_memory_mib", {})
         if not isinstance(overrides, dict):
             raise ExecutionError("local.step_memory_mib must map internal step numbers to MiB.")
@@ -196,30 +202,38 @@ def project_locked(project):
     return False
 
 
+def limit_cpu_affinity(cores):
+    available = os.sched_getaffinity(0)
+    if len(available) < cores:
+        raise ExecutionError(f"Local cores ({cores}) exceed this process's CPU affinity ({len(available)}).")
+    selected = set(sorted(available)[:cores])
+    if selected != available:
+        os.sched_setaffinity(0, selected)
+    if os.sched_getaffinity(0) != selected:
+        raise ExecutionError("Could not verify the requested local CPU affinity.")
+
+
 def scope_cgroup():
     for line in Path("/proc/self/cgroup").read_text().splitlines():
         if line.startswith("0::/"):
             return CGROUP_ROOT / line.removeprefix("0::/").lstrip("/")
-    raise ExecutionError("Strict local limits require cgroup v2.")
+    raise MemoryScopeUnavailable("A hard local memory limit requires cgroup v2.")
 
 
 def verify_scope(unit, budget):
     group = scope_cgroup()
+    if group.name != unit:
+        raise ExecutionError(f"Expected local memory scope {unit}; found {group}.")
     try:
-        quota, period = (group / "cpu.max").read_text().split()
         memory = (group / "memory.max").read_text().strip()
         swap = (group / "memory.swap.max").read_text().strip()
-        if (group.name != unit or quota == "max" or int(quota) != int(period) * budget.cores
-                or memory == "max" or int(memory) != budget.memory_mib * MIB or swap != "0"):
-            raise ExecutionError(f"Strict local CPU, RAM, or swap limits are missing or differ in {group}.")
+        if memory == "max" or swap != "0":
+            raise MemoryScopeUnavailable(f"Local RAM or swap limits are missing in {group}.")
+        if int(memory) != budget.memory_mib * MIB:
+            raise ExecutionError(f"The RAM limit in {group} differs from the requested local budget.")
         for parent in group.parents:
             if parent == CGROUP_ROOT or CGROUP_ROOT not in parent.parents:
                 break
-            cpu_file = parent / "cpu.max"
-            if cpu_file.exists():
-                quota, period = cpu_file.read_text().split()
-                if quota != "max" and int(quota) < int(period) * budget.cores:
-                    raise ExecutionError(f"Local CPU budget exceeds the CPU quota of {parent}.")
             memory_file = parent / "memory.max"
             if memory_file.exists():
                 memory = memory_file.read_text().strip()
@@ -227,6 +241,11 @@ def verify_scope(unit, budget):
                     raise ExecutionError(f"Local memory budget exceeds the memory limit of {parent}.")
     except ExecutionError:
         raise
+    except FileNotFoundError as exc:
+        attribute = Path(exc.filename).name
+        raise MemoryScopeUnavailable(
+            f"A hard local memory limit is unavailable: {attribute} is missing in {group}."
+        ) from exc
     except (OSError, ValueError) as exc:
         raise ExecutionError(f"Cannot verify local cgroup limits in {group}: {exc}") from exc
     return group
@@ -235,28 +254,50 @@ def verify_scope(unit, budget):
 def enter_scope(budget, argv):
     unit = os.environ.get(SCOPE_ENV)
     if unit:
-        verify_scope(unit, budget)
+        state_path = os.environ.get(SCOPE_STATE_ENV)
+        if not state_path:
+            raise ExecutionError("The local memory scope is missing its startup state.")
+        state = Path(state_path)
+        with state.open("x") as handle:
+            handle.write("starting")
+        try:
+            verify_scope(unit, budget)
+        except MemoryScopeUnavailable:
+            state.write_text("unavailable")
+            raise
+        # A failed workflow must never be attempted again without its memory limit.
+        state.write_text("verified")
         return None
     runner, controller = shutil.which("systemd-run"), shutil.which("systemctl")
     if not runner or not controller:
-        raise ExecutionError("Strict local limits require systemd-run and systemctl with a user manager. "
-                             "Use --local-limits planned to permit scheduler-only limits.")
+        message = "A hard local memory limit requires systemd-run and systemctl with a user manager."
+        if budget.limits == "strict":
+            raise ExecutionError(message)
+        print(f"{message} Using Snakemake memory reservations.", file=sys.stderr, flush=True)
+        return None
     unit = f"omnomnomics-{uuid.uuid4().hex}.scope"
-    env = dict(os.environ, **{SCOPE_ENV: unit})
     command = [
         runner, "--user", "--scope", "--quiet", f"--unit={unit}",
-        f"--property=CPUQuota={budget.cores * 100}%",
         f"--property=MemoryMax={budget.memory_mib * MIB}", "--property=MemorySwapMax=0",
         "--", sys.executable, "-m", "omnomnomics.cli", *argv,
     ]
-    try:
-        return run_process(command, env=env)
-    finally:
-        # Stop any descendants remaining in the scope after the controller exits.
+    with tempfile.TemporaryDirectory(prefix="omnomnomics-memory-") as directory:
+        state = Path(directory) / "scope-state"
+        env = dict(os.environ, **{SCOPE_ENV: unit, SCOPE_STATE_ENV: str(state)})
         try:
-            subprocess.run([controller, "--user", "stop", unit], capture_output=True, timeout=15, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise ExecutionError(f"Timed out while stopping the local scope {unit}.") from exc
+            code = run_process(command, env=env)
+        finally:
+            # Stop any descendants remaining in the scope after the controller exits.
+            try:
+                subprocess.run([controller, "--user", "stop", unit], capture_output=True, timeout=15, check=False)
+            except subprocess.TimeoutExpired as exc:
+                raise ExecutionError(f"Timed out while stopping the local scope {unit}.") from exc
+        status = state.read_text() if state.exists() else ""
+    if budget.limits == "auto" and code == 1 and status in ("", "unavailable"):
+        print("The host did not start a scope with a hard memory limit. "
+              "Using Snakemake memory reservations.", file=sys.stderr, flush=True)
+        return None
+    return code
 
 
 def oom_kills():

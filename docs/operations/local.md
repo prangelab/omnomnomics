@@ -27,11 +27,12 @@ The project receives a resolved configuration and plan logs for each attempt.
 
 | Option | Meaning |
 | --- | --- |
-| `--local-cores` | Total threads assigned to concurrent Snakemake jobs |
+| `--local-cores` | Logical CPUs available to the process tree and total threads assigned to concurrent Snakemake jobs |
 | `--local-memory` | Total budget in `MiB` or `GiB`, including controller overhead |
 | `--local-max-parallel-jobs` | Maximum concurrent Snakemake jobs. Defaults to one. |
-| `--local-limits strict` | Verify CPU and memory limits on a dedicated Linux cgroup before starting. This is the default. |
-| `--local-limits planned` | Enforce reservations in the Snakemake scheduler. Actual process usage can differ. |
+| `--local-limits auto` | Use a hard memory limit if available. Otherwise report and use Snakemake memory reservations. This is the default. |
+| `--local-limits strict` | Require a verified cgroup memory limit before starting. |
+| `--local-limits planned` | Use Snakemake memory reservations. Actual process memory can exceed the reservation. |
 
 CPU and memory budgets are required in the CLI or site YAML. An explicit local
 flag is an error whenever the effective executor is Slurm, including in
@@ -47,7 +48,7 @@ local:
   cores: 12
   memory: 48GiB
   max_parallel_jobs: 2
-  limits: strict
+  limits: auto
 ```
 
 For unusually large samples, a site can set `local.step_memory_mib` to a
@@ -57,11 +58,18 @@ the workflow configuration for internal step numbering. STAR also derives
 a minimum estimate from the index files. Controller overhead reserves one
 eighth of the total memory or 512 MiB, whichever is greater.
 
-`strict` uses `systemd-run --user` and needs a working user manager with
-delegated cgroup v2 CPU and memory controllers. The scope covers the
-Omnomnomics CLI, Snakemake, and its tools, with swap disabled for its processes.
-An OOM kill fails the run. Each run has its own budget. A shared limit across
-several projects belongs on their common systemd parent slice.
+All modes set Linux CPU affinity before workflow preparation. The CLI selects
+the requested number of logical CPUs from its existing affinity mask.
+Snakemake and its tools inherit that mask. CPU affinity requires no systemd
+CPU controller or administrator changes. Linux allows a program to change
+its own affinity explicitly. Each run logs the CPU IDs it selected.
+
+The hard RAM limit uses a transient `systemd-run --user` scope if the host
+already exposes cgroup v2 memory control to the user manager. The scope
+covers the CLI, Snakemake, and its tools, with swap disabled. An OOM kill
+fails the run. On hosts without that facility, `auto` logs that it is using
+memory reservations instead. Choose `strict` if an OS-enforced RAM ceiling
+is mandatory. Limits apply per run.
 
 ## Monitor and stop a run
 

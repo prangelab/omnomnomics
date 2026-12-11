@@ -55,7 +55,7 @@ class ExecutionSelectionTests(unittest.TestCase):
                     requested, execution, budget = local.select_execution(
                         args, {"local": {"cores": 1, "memory": "8GiB"}})
                 self.assertEqual((requested, execution), (mode, "local"))
-                self.assertEqual((budget.cores, budget.memory_mib, budget.jobs, budget.limits), (2, 8192, 1, "strict"))
+                self.assertEqual((budget.cores, budget.memory_mib, budget.jobs, budget.limits), (2, 8192, 1, "auto"))
 
     def test_linux_arm_and_macos_are_rejected_after_local_selection(self):
         args = cli.parse_arguments(["--execution", "local"])
@@ -74,19 +74,80 @@ class ExecutionSelectionTests(unittest.TestCase):
                     self.fail("A second writer acquired the project")
             self.assertFalse(local.project_locked(temporary))
 
-    def test_scope_verification_requires_real_limits_and_zero_swap(self):
+    def test_scope_verifies_ram_and_swap_without_a_cpu_controller(self):
         budget = local.LocalBudget(2, 8192, 1, "strict", {})
         with tempfile.TemporaryDirectory() as temporary:
             group = Path(temporary) / "test.scope"
             group.mkdir()
-            (group / "cpu.max").write_text("200000 100000")
             (group / "memory.max").write_text(str(8192 * local.MIB))
             (group / "memory.swap.max").write_text("0")
+            (group / "cgroup.controllers").write_text("memory pids")
             with patch.object(local, "scope_cgroup", return_value=group):
                 self.assertEqual(local.verify_scope(group.name, budget), group)
                 (group / "memory.swap.max").write_text("max")
                 with self.assertRaisesRegex(local.ExecutionError, "limits are missing"):
                     local.verify_scope(group.name, budget)
+
+    def test_strict_scope_reports_a_missing_controller_attribute(self):
+        budget = local.LocalBudget(2, 8192, 1, "strict", {})
+        attributes = {"memory.max": str(8192 * local.MIB), "memory.swap.max": "0"}
+        for missing in attributes:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as temporary:
+                group = Path(temporary) / "test.scope"
+                group.mkdir()
+                for attribute, value in attributes.items():
+                    if attribute != missing:
+                        (group / attribute).write_text(value)
+                with patch.object(local, "scope_cgroup", return_value=group):
+                    with self.assertRaisesRegex(local.MemoryScopeUnavailable, rf"{missing} is missing"):
+                        local.verify_scope(group.name, budget)
+
+    def test_affinity_uses_only_cpus_already_available(self):
+        with patch.object(local.os, "sched_getaffinity", create=True, side_effect=[{3, 5, 9}, {3, 5}]), \
+             patch.object(local.os, "sched_setaffinity", create=True) as apply:
+            local.limit_cpu_affinity(2)
+        apply.assert_called_once_with(0, {3, 5})
+
+    @unittest.skipUnless(hasattr(os, "sched_setaffinity"), "Requires Linux CPU affinity")
+    def test_affinity_is_inherited_by_a_worker(self):
+        env = dict(os.environ, PYTHONPATH=str(cli.PACKAGE_ROOT.parent))
+        wrapper = (
+            "import os, subprocess, sys; from omnomnomics.local_execution import limit_cpu_affinity; "
+            "limit_cpu_affinity(1); assert len(os.sched_getaffinity(0)) == 1; "
+            "subprocess.run([sys.executable, '-c', "
+            "'import os, sys; assert os.sched_getaffinity(0) == {int(sys.argv[1])}', "
+            "str(next(iter(os.sched_getaffinity(0))))], check=True)"
+        )
+        subprocess.run([sys.executable, "-c", wrapper], env=env, check=True, timeout=15)
+
+    def test_auto_falls_back_only_on_scope_startup_failure(self):
+        for limits, state, exit_code, expected in (
+            ("auto", None, 1, None),
+            ("auto", "unavailable", 1, None),
+            ("auto", "starting", 1, 1),
+            ("auto", "verified", 1, 1),
+            ("auto", None, 130, 130),
+            ("strict", "unavailable", 1, 1),
+        ):
+            with self.subTest(limits=limits, state=state, exit_code=exit_code):
+                def run(command, *, env):
+                    self.assertFalse(any("CPUQuota=" in argument for argument in command))
+                    if state is not None:
+                        Path(env[local.SCOPE_STATE_ENV]).write_text(state)
+                    return exit_code
+
+                budget = local.LocalBudget(2, 8192, 1, limits, {})
+                with patch.object(local.shutil, "which", side_effect=lambda name: f"/test/{name}"), \
+                     patch.object(local, "run_process", side_effect=run), patch.object(local.subprocess, "run"), \
+                     contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(local.enter_scope(budget, ["rna"]), expected)
+                self.assertEqual("Using Snakemake memory reservations" in stderr.getvalue(), expected is None)
+
+    def test_missing_systemd_requires_explicit_strict_to_fail(self):
+        with patch.object(local.shutil, "which", return_value=None), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(local.enter_scope(local.LocalBudget(2, 8192, 1, "auto", {}), ["rna"]))
+            with self.assertRaisesRegex(local.ExecutionError, "requires systemd-run"):
+                local.enter_scope(local.LocalBudget(2, 8192, 1, "strict", {}), ["rna"])
 
     def test_interrupt_stops_a_child_that_ignores_sigint(self):
         worker = (
@@ -222,7 +283,8 @@ class LocalWorkflowTests(LibraryFixture):
         source = self.bam("facility.filtered.bam", folder="filtered_BAM")
         metadata = self.project / "metadata.tsv"
         metadata.write_text("filename\tlibrary\tcell\trole\nfacility.filtered.bam\ta\tA\tchip\n")
-        result = self.invoke_assay("chip", "6", "-m", str(metadata), "--sample-name", "library", "--sample-type", "cell")
+        result = self.invoke_assay("chip", "6", "-m", str(metadata), "--sample-name", "library", "--sample-type", "cell",
+                                   limits="auto")
         self.assertIn("rule import_filtered_bam:", result)
         self.assertIn("local_jobs=1", result)
         self.assertTrue((self.project / "filtered_BAM/a.filtered.bam.bai").is_file())
@@ -234,4 +296,6 @@ class LocalWorkflowTests(LibraryFixture):
         source = self.bam("test.sorted.dups_marked.filtered.bam", folder="filtered_BAM")
         result = self.invoke_assay("rna", "6", limits="strict")
         self.assertIn("Local budget (strict)", result)
+        self.assertIn("2 logical CPUs (affinity:", result)
+        self.assertIn("hard cgroup memory limit", result)
         self.assertTrue(Path(f"{source}.bai").is_file())

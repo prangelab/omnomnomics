@@ -27,7 +27,7 @@ import csv
 import json
 import tempfile
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from datetime import date, datetime
 
@@ -42,7 +42,8 @@ from omnomnomics.chip_analysis import read_regions
 from omnomnomics.library_manifest import reference_lengths
 from omnomnomics.library_manifest import build_library_manifest, load_manifest, save_library_manifest, validate_protected_targets, write_stable_text
 from omnomnomics.local_execution import (
-    ExecutionError, enter_scope, oom_kills, project_lock, project_locked, run_process, select_execution,
+    SCOPE_ENV, ExecutionError, enter_scope, limit_cpu_affinity, oom_kills, project_lock, project_locked,
+    run_process, select_execution,
 )
 from omnomnomics.metadata import (
     MetadataError,
@@ -636,7 +637,7 @@ def parse_arguments(argv=None):
    parser.add_argument('--local-cores', help='Total thread budget for local execution.')
    parser.add_argument('--local-memory', help='Total memory budget for local execution, such as 48GiB.')
    parser.add_argument('--local-max-parallel-jobs', help='Maximum simultaneous Snakemake jobs in local execution. Default: 1.')
-   parser.add_argument('--local-limits', choices=['strict', 'planned'], help='Strict uses Linux cgroup limits. Planned uses Snakemake resource accounting. Default: strict.')
+   parser.add_argument('--local-limits', choices=['auto', 'strict', 'planned'], help='Auto uses a hard memory limit when available. Strict requires it. Planned uses Snakemake memory reservations. All modes apply CPU affinity. Default: auto.')
    parser.add_argument('--site-config', help='Optional path to a site-specific config YAML. Default: $XDG_CONFIG_HOME/omnomnomics/site.yaml or ~/.config/omnomnomics/site.yaml, then packaged site config')
    parser.add_argument('--retention-policy', choices=['all', 'pruned', 'minimal'], help='Post-run output retention policy. all keeps everything, pruned keeps source inputs plus reusable downstream outputs, minimal keeps source inputs plus the requested terminal outputs. Default: all')
    parser.add_argument('--max-project-size', help='Soft project-size cap such as 200G or 800GB. Omnomnomics may delete safe intermediates and skip BigWig or trackhub creation when the cap would be exceeded.')
@@ -1641,15 +1642,20 @@ def main():
     experiment_dir = str(Path(args.experiment_dir).expanduser().resolve()) if args.experiment_dir else None
     try:
         requested, execution, local_budget = select_execution(args, config)
+        in_memory_scope = bool(os.environ.get(SCOPE_ENV))
+        if in_memory_scope and not local_budget:
+            raise ExecutionError("Execution changed away from local while starting the memory scope.")
         if local_budget:
             if not experiment_dir or not Path(experiment_dir).is_dir():
                 raise ExecutionError("Local execution requires an existing experiment directory (-i).")
             if not shutil.which("snakemake"):
                 raise ExecutionError("Local execution requires snakemake on PATH in the pipeline environment.")
-            if local_budget.limits == "strict":
+            limit_cpu_affinity(local_budget.cores)
+            if local_budget.limits != "planned" or in_memory_scope:
                 exit_code = enter_scope(local_budget, sys.argv[1:])
                 if exit_code is not None:
                     sys.exit(exit_code)
+                local_budget = replace(local_budget, limits="strict" if in_memory_scope else "planned")
         print(f"Execution: {execution} (requested: {requested})", flush=True)
         guard = project_lock(experiment_dir) if experiment_dir and Path(experiment_dir).is_dir() else nullcontext()
         with guard:
@@ -2531,14 +2537,17 @@ def slurm_snakemake_args(config, workflow_root):
 def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare):
     controller_path = Path(experiment_dir) / "run_logs" / f"controller.{run_date}.out"
     env = os.environ.copy()
-    for key in ("SNAKEMAKE_PROFILE", "SLURM_JOB_ID", "SLURM_JOBID"):
+    for key in ("SNAKEMAKE_PROFILE", "SLURM_JOB_ID", "SLURM_JOBID", "GOMP_CPU_AFFINITY", "KMP_AFFINITY", "OMP_PLACES"):
         env.pop(key, None)
     tmpdir = Path(env.get("TMPDIR") or "/tmp").resolve()
     if not tmpdir.is_dir() or not os.access(tmpdir, os.W_OK | os.X_OK):
         raise ExecutionError(f"Local execution requires a writable TMPDIR: {tmpdir}")
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[key] = "1"
-    budget_summary = (f"Local budget ({budget.limits}): {budget.cores} CPU threads, {budget.memory_mib} MiB total, "
+    memory_control = "hard cgroup memory limit" if budget.limits == "strict" else "Snakemake memory reservations"
+    cpu_list = ",".join(str(cpu) for cpu in sorted(os.sched_getaffinity(0)))
+    budget_summary = (f"Local budget ({budget.limits}): {budget.cores} logical CPUs (affinity: {cpu_list}), "
+                      f"{budget.memory_mib} MiB total ({memory_control}), "
                       f"{budget.job_memory_mib} MiB for jobs, {budget.jobs} simultaneous jobs.")
     print(budget_summary, flush=True)
     print(f"Controller log: {controller_path}", flush=True)
