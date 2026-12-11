@@ -43,8 +43,9 @@ from omnomnomics.library_manifest import reference_lengths
 from omnomnomics.library_manifest import build_library_manifest, load_manifest, save_library_manifest, validate_protected_targets, write_stable_text
 from omnomnomics.local_execution import (
     SCOPE_ENV, ExecutionError, enter_scope, limit_cpu_affinity, oom_kills, project_lock, project_locked,
-    run_process, select_execution,
+    run_process, scope_swap_policy, select_execution,
 )
+from omnomnomics.local_memory import MemoryWatch, MIB
 from omnomnomics.metadata import (
     MetadataError,
     derive_metadata_rows,
@@ -637,7 +638,7 @@ def parse_arguments(argv=None):
    parser.add_argument('--local-cores', help='Total thread budget for local execution.')
    parser.add_argument('--local-memory', help='Total memory budget for local execution, such as 48GiB.')
    parser.add_argument('--local-max-parallel-jobs', help='Maximum simultaneous Snakemake jobs in local execution. Default: 1.')
-   parser.add_argument('--local-limits', choices=['auto', 'strict', 'planned'], help='Auto uses a hard memory limit when available. Strict requires it. Planned uses Snakemake memory reservations. All modes apply CPU affinity. Default: auto.')
+   parser.add_argument('--local-limits', choices=['auto', 'strict', 'planned'], help='Auto uses a hard RAM limit when available. Strict requires it. Planned uses memory reservations and a process memory watchdog. All modes apply CPU affinity. Default: auto.')
    parser.add_argument('--site-config', help='Optional path to a site-specific config YAML. Default: $XDG_CONFIG_HOME/omnomnomics/site.yaml or ~/.config/omnomnomics/site.yaml, then packaged site config')
    parser.add_argument('--retention-policy', choices=['all', 'pruned', 'minimal'], help='Post-run output retention policy. all keeps everything, pruned keeps source inputs plus reusable downstream outputs, minimal keeps source inputs plus the requested terminal outputs. Default: all')
    parser.add_argument('--max-project-size', help='Soft project-size cap such as 200G or 800GB. Omnomnomics may delete safe intermediates and skip BigWig or trackhub creation when the cap would be exceeded.')
@@ -2544,7 +2545,9 @@ def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare)
         raise ExecutionError(f"Local execution requires a writable TMPDIR: {tmpdir}")
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[key] = "1"
-    memory_control = "hard cgroup memory limit" if budget.limits == "strict" else "Snakemake memory reservations"
+    memory_watch = MemoryWatch(budget.memory_mib) if budget.limits == "planned" else None
+    memory_control = ("Snakemake memory reservations and process watchdog" if memory_watch
+                      else f"hard cgroup memory limit; {scope_swap_policy()}")
     cpu_list = ",".join(str(cpu) for cpu in sorted(os.sched_getaffinity(0)))
     budget_summary = (f"Local budget ({budget.limits}): {budget.cores} logical CPUs (affinity: {cpu_list}), "
                       f"{budget.memory_mib} MiB total ({memory_control}), "
@@ -2553,24 +2556,37 @@ def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare)
     print(f"Controller log: {controller_path}", flush=True)
     with open(log_file, "a") as log:
         log.write(f"{budget_summary}\nController log: {controller_path}\n")
+    memory_messages = []
     with tempfile.TemporaryDirectory(prefix="omnomnomics-", dir=tmpdir) as scratch, controller_path.open("w") as controller:
         env["TMPDIR"] = scratch
         controller.write(f"Scratch directory: {scratch}\nSnakemake command: {shlex.join(cmd)}\n")
         controller.flush()
         before_oom = oom_kills() if budget.limits == "strict" else 0
         preflight = [*cmd, "--dry-run"] if prepare else cmd
-        code = run_process(preflight, cwd=experiment_dir, env=env, log=controller)
+        code = run_process(preflight, cwd=experiment_dir, env=env, log=controller, memory_watch=memory_watch)
         if code == 0 and prepare:
             prepare()
             print("Local plan validated. Starting Snakemake.", flush=True)
-            code = run_process(cmd, cwd=experiment_dir, env=env, log=controller)
+            code = run_process(cmd, cwd=experiment_dir, env=env, log=controller, memory_watch=memory_watch)
+        if memory_watch:
+            if memory_watch.samples:
+                memory_messages.append(f"Local memory watchdog peak summed RSS: {memory_watch.peak_rss / MIB:.1f} MiB "
+                                       f"across {memory_watch.samples} samples.")
+            if memory_watch.failure:
+                memory_messages.append(memory_watch.failure)
+                print(memory_watch.failure, file=sys.stderr)
         if budget.limits == "strict" and oom_kills() > before_oom:
-            print("The local cgroup killed a process at its memory limit.", file=sys.stderr)
+            message = "The local cgroup killed a process at its memory limit."
+            memory_messages.append(message)
+            print(message, file=sys.stderr)
             code = code or 1
-            controller.write("\nLocal memory limit reached (cgroup OOM kill).\n")
+        for message in memory_messages:
+            controller.write(f"\n{message}\n")
     status = "completed" if code == 0 else ("interrupted" if code in (129, 130, 143) else "failed")
     action = "run" if prepare else "dry-run"
     with open(log_file, "a") as log:
+        for message in memory_messages:
+            log.write(f"{message}\n")
         log.write(f"Local {action} {status} (exit code {code}).\n")
     return code
 

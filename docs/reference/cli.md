@@ -25,7 +25,7 @@ omnomnomics genomes --help
 | `--local-cores` | total threads for concurrent local jobs |
 | `--local-memory` | total local memory budget, such as `48GiB` |
 | `--local-max-parallel-jobs` | maximum simultaneous local jobs, default one |
-| `--local-limits` | `auto` (default), `strict` (require hard RAM limit), or `planned` (RAM reservations) |
+| `--local-limits` | `auto` (default), `strict` (require hard RAM limit), or `planned` (RAM reservations and a watchdog) |
 | `--dry-run` | validate and construct the DAG without running its jobs |
 | `--rerun-selected-steps` | delete and recompute selected stage outputs |
 | `--site-config` | override the discovered user site configuration |

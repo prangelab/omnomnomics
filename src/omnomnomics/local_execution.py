@@ -12,9 +12,11 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+
+from omnomnomics.local_memory import MIB
 
 
 LOCAL_FLAGS = {
@@ -26,7 +28,6 @@ LOCAL_FLAGS = {
 SCOPE_ENV = "OMNOMNOMICS_LOCAL_SCOPE"
 SCOPE_STATE_ENV = "OMNOMNOMICS_LOCAL_SCOPE_STATE"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
-MIB = 1024 ** 2
 
 
 class ExecutionError(ValueError):
@@ -226,9 +227,8 @@ def verify_scope(unit, budget):
         raise ExecutionError(f"Expected local memory scope {unit}; found {group}.")
     try:
         memory = (group / "memory.max").read_text().strip()
-        swap = (group / "memory.swap.max").read_text().strip()
-        if memory == "max" or swap != "0":
-            raise MemoryScopeUnavailable(f"Local RAM or swap limits are missing in {group}.")
+        if memory == "max":
+            raise MemoryScopeUnavailable(f"The local RAM limit is missing in {group}.")
         if int(memory) != budget.memory_mib * MIB:
             raise ExecutionError(f"The RAM limit in {group} differs from the requested local budget.")
         for parent in group.parents:
@@ -249,6 +249,14 @@ def verify_scope(unit, budget):
     except (OSError, ValueError) as exc:
         raise ExecutionError(f"Cannot verify local cgroup limits in {group}: {exc}") from exc
     return group
+
+
+def scope_swap_policy():
+    try:
+        mib = int((scope_cgroup() / "memory.swap.max").read_text().strip()) / MIB
+        return f"scope swap limit: {mib:g} MiB"
+    except (OSError, ValueError):
+        return "swap managed by the host"
 
 
 def enter_scope(budget, argv):
@@ -273,12 +281,24 @@ def enter_scope(budget, argv):
         message = "A hard local memory limit requires systemd-run and systemctl with a user manager."
         if budget.limits == "strict":
             raise ExecutionError(message)
-        print(f"{message} Using Snakemake memory reservations.", file=sys.stderr, flush=True)
+        print(f"{message} Using Snakemake reservations and a memory watchdog.", file=sys.stderr, flush=True)
         return None
+    code, status = launch_scope(runner, controller, budget, argv, swap_options=["--property=MemorySwapMax=0"])
+    if code == 1 and not status:
+        # Older hosts can reject the optional swap property before launching the CLI.
+        code, status = launch_scope(runner, controller, budget, argv, swap_options=[])
+    if budget.limits == "auto" and code == 1 and status in ("", "unavailable"):
+        print("The host did not start a scope with a hard memory limit. "
+              "Using Snakemake reservations and a memory watchdog.", file=sys.stderr, flush=True)
+        return None
+    return code
+
+
+def launch_scope(runner, controller, budget, argv, swap_options):
     unit = f"omnomnomics-{uuid.uuid4().hex}.scope"
     command = [
         runner, "--user", "--scope", "--quiet", f"--unit={unit}",
-        f"--property=MemoryMax={budget.memory_mib * MIB}", "--property=MemorySwapMax=0",
+        f"--property=MemoryMax={budget.memory_mib * MIB}", *swap_options,
         "--", sys.executable, "-m", "omnomnomics.cli", *argv,
     ]
     with tempfile.TemporaryDirectory(prefix="omnomnomics-memory-") as directory:
@@ -293,11 +313,7 @@ def enter_scope(budget, argv):
             except subprocess.TimeoutExpired as exc:
                 raise ExecutionError(f"Timed out while stopping the local scope {unit}.") from exc
         status = state.read_text() if state.exists() else ""
-    if budget.limits == "auto" and code == 1 and status in ("", "unavailable"):
-        print("The host did not start a scope with a hard memory limit. "
-              "Using Snakemake memory reservations.", file=sys.stderr, flush=True)
-        return None
-    return code
+    return code, status
 
 
 def oom_kills():
@@ -307,7 +323,7 @@ def oom_kills():
     return int(dict(line.split() for line in events).get("oom_kill", 0))
 
 
-def run_process(command, *, cwd=None, env=None, log=None):
+def run_process(command, *, cwd=None, env=None, log=None, memory_watch=None):
     """Run on the foreground CLI and forward termination to the child process group."""
     caught_signal = None
 
@@ -324,12 +340,15 @@ def run_process(command, *, cwd=None, env=None, log=None):
                               stderr=subprocess.STDOUT if log else None,
                               text=True, errors="replace", bufsize=1) as process:
             try:
-                if log:
-                    for line in process.stdout:
-                        log.write(line)
-                        log.flush()
-                        print(line, end="", flush=True)
-                code = process.wait()
+                with memory_watch.monitor(process) if memory_watch else nullcontext():
+                    if log:
+                        for line in process.stdout:
+                            log.write(line)
+                            log.flush()
+                            print(line, end="", flush=True)
+                    code = process.wait()
+                if memory_watch and memory_watch.failure:
+                    return 1
                 return code if code >= 0 else 128 - code
             finally:
                 if caught_signal is not None:

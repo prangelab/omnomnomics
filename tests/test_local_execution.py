@@ -74,7 +74,7 @@ class ExecutionSelectionTests(unittest.TestCase):
                     self.fail("A second writer acquired the project")
             self.assertFalse(local.project_locked(temporary))
 
-    def test_scope_verifies_ram_and_swap_without_a_cpu_controller(self):
+    def test_scope_verifies_ram_with_or_without_swap_limiting(self):
         budget = local.LocalBudget(2, 8192, 1, "strict", {})
         with tempfile.TemporaryDirectory() as temporary:
             group = Path(temporary) / "test.scope"
@@ -84,23 +84,22 @@ class ExecutionSelectionTests(unittest.TestCase):
             (group / "cgroup.controllers").write_text("memory pids")
             with patch.object(local, "scope_cgroup", return_value=group):
                 self.assertEqual(local.verify_scope(group.name, budget), group)
+                self.assertEqual(local.scope_swap_policy(), "scope swap limit: 0 MiB")
                 (group / "memory.swap.max").write_text("max")
-                with self.assertRaisesRegex(local.ExecutionError, "limits are missing"):
-                    local.verify_scope(group.name, budget)
+                self.assertEqual(local.verify_scope(group.name, budget), group)
+                self.assertEqual(local.scope_swap_policy(), "swap managed by the host")
+                (group / "memory.swap.max").unlink()
+                self.assertEqual(local.verify_scope(group.name, budget), group)
+                self.assertEqual(local.scope_swap_policy(), "swap managed by the host")
 
-    def test_strict_scope_reports_a_missing_controller_attribute(self):
+    def test_strict_scope_reports_a_missing_ram_attribute(self):
         budget = local.LocalBudget(2, 8192, 1, "strict", {})
-        attributes = {"memory.max": str(8192 * local.MIB), "memory.swap.max": "0"}
-        for missing in attributes:
-            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as temporary:
-                group = Path(temporary) / "test.scope"
-                group.mkdir()
-                for attribute, value in attributes.items():
-                    if attribute != missing:
-                        (group / attribute).write_text(value)
-                with patch.object(local, "scope_cgroup", return_value=group):
-                    with self.assertRaisesRegex(local.MemoryScopeUnavailable, rf"{missing} is missing"):
-                        local.verify_scope(group.name, budget)
+        with tempfile.TemporaryDirectory() as temporary:
+            group = Path(temporary) / "test.scope"
+            group.mkdir()
+            with patch.object(local, "scope_cgroup", return_value=group):
+                with self.assertRaisesRegex(local.MemoryScopeUnavailable, r"memory\.max is missing"):
+                    local.verify_scope(group.name, budget)
 
     def test_affinity_uses_only_cpus_already_available(self):
         with patch.object(local.os, "sched_getaffinity", create=True, side_effect=[{3, 5, 9}, {3, 5}]), \
@@ -141,7 +140,22 @@ class ExecutionSelectionTests(unittest.TestCase):
                      patch.object(local, "run_process", side_effect=run), patch.object(local.subprocess, "run"), \
                      contextlib.redirect_stderr(io.StringIO()) as stderr:
                     self.assertEqual(local.enter_scope(budget, ["rna"]), expected)
-                self.assertEqual("Using Snakemake memory reservations" in stderr.getvalue(), expected is None)
+                self.assertEqual("Using Snakemake reservations and a memory watchdog" in stderr.getvalue(), expected is None)
+
+    def test_swap_property_rejection_retries_with_hard_ram_limit(self):
+        budget = local.LocalBudget(2, 8192, 1, "strict", {})
+
+        def run(command, *, env):
+            self.assertIn(f"--property=MemoryMax={8192 * local.MIB}", command)
+            if "--property=MemorySwapMax=0" in command:
+                return 1
+            Path(env[local.SCOPE_STATE_ENV]).write_text("verified")
+            return 0
+
+        with patch.object(local.shutil, "which", side_effect=lambda name: f"/test/{name}"), \
+             patch.object(local, "run_process", side_effect=run) as launch, patch.object(local.subprocess, "run"):
+            self.assertEqual(local.enter_scope(budget, ["rna"]), 0)
+        self.assertEqual(launch.call_count, 2)
 
     def test_missing_systemd_requires_explicit_strict_to_fail(self):
         with patch.object(local.shutil, "which", return_value=None), contextlib.redirect_stderr(io.StringIO()):
@@ -238,10 +252,11 @@ class LocalWorkflowTests(LibraryFixture):
         else:
             # Exercise the portable code and pinned DAG on the development host.
             wrapper = (
-                "from unittest.mock import patch; from omnomnomics import cli; "
+                "from unittest.mock import patch; from pathlib import Path; from omnomnomics import cli; "
                 "p1=patch('platform.system',return_value='Linux'); p1.start(); "
                 "p2=patch('platform.machine',return_value='x86_64'); p2.start(); "
                 "p3=patch('os.sched_getaffinity',create=True,return_value={0,1}); p3.start(); "
+                "p4=patch('omnomnomics.local_memory.PROC_ROOT',Path('.')); p4.start(); "
                 "cli.main()"
             )
             command = [sys.executable, "-c", wrapper, *arguments]

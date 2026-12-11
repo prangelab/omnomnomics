@@ -30,9 +30,9 @@ The project receives a resolved configuration and plan logs for each attempt.
 | `--local-cores` | Logical CPUs available to the process tree and total threads assigned to concurrent Snakemake jobs |
 | `--local-memory` | Total budget in `MiB` or `GiB`, including controller overhead |
 | `--local-max-parallel-jobs` | Maximum concurrent Snakemake jobs. Defaults to one. |
-| `--local-limits auto` | Use a hard memory limit if available. Otherwise report and use Snakemake memory reservations. This is the default. |
-| `--local-limits strict` | Require a verified cgroup memory limit before starting. |
-| `--local-limits planned` | Use Snakemake memory reservations. Actual process memory can exceed the reservation. |
+| `--local-limits auto` | Use a hard RAM limit if available. Otherwise use Snakemake reservations and a process memory watchdog. This is the default. |
+| `--local-limits strict` | Require a verified cgroup RAM limit before starting. |
+| `--local-limits planned` | Use Snakemake reservations and a process memory watchdog on any supported Linux host. |
 
 CPU and memory budgets are required in the CLI or site YAML. An explicit local
 flag is an error whenever the effective executor is Slurm, including in
@@ -65,11 +65,19 @@ CPU controller or administrator changes. Linux allows a program to change
 its own affinity explicitly. Each run logs the CPU IDs it selected.
 
 The hard RAM limit uses a transient `systemd-run --user` scope if the host
-already exposes cgroup v2 memory control to the user manager. The scope
-covers the CLI, Snakemake, and its tools, with swap disabled. An OOM kill
-fails the run. On hosts without that facility, `auto` logs that it is using
-memory reservations instead. Choose `strict` if an OS-enforced RAM ceiling
-is mandatory. Limits apply per run.
+already exposes cgroup v2 memory control to its user manager. The scope
+covers the CLI, Snakemake, and its tools. Omnomnomics requests zero swap when
+available and logs the scope's swap policy separately. A verified RAM limit
+also works with host-managed swap. An OOM kill fails the run.
+
+The watchdog samples resident memory for the Snakemake session and its
+observed descendants every half second. It uses summed RSS to screen usage
+and proportional set size (PSS) near the threshold to account for shared
+pages. Where PSS is unavailable it uses the process's RSS. A measured
+overshoot interrupts Snakemake and stops workers that fail to exit. The run
+log records the peak sampled RSS and any interruption. Memory can exceed
+the budget between samples. Choose `strict` when you need the kernel to
+enforce a RAM limit. Both modes apply per run.
 
 ## Monitor and stop a run
 
@@ -85,6 +93,17 @@ workers, press Ctrl-C in the analysis terminal. Start the same assay command
 again to reuse completed outputs and rerun incomplete work. Keep runs for the
 same project sequential. For a long remote run, use a persistent terminal
 session such as `tmux`.
+
+A watchdog stop also permits resuming from completed work. If the controller
+required a forced stop and left a stale Snakemake lock, confirm that the
+controller and workers have ended. Then unlock with the Snakefile and
+configuration paths recorded in the local controller log.
+
+```bash
+snakemake --unlock --profile none --cores 1 \
+  --snakefile "/absolute/path/to/Snakefile.smk" --directory "/data/project A" \
+  --config "config_file=/data/project A/run_configs/omnomnomics.run.EXAMPLE.config.yaml"
+```
 
 The local controller log is written to `run_logs/controller.*.local-*.out`.
 The Omnomnomics run log records the selected budget, controller log path, and
