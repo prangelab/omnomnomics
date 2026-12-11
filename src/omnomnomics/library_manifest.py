@@ -307,13 +307,14 @@ def plan_preprocessing(manifest, config):
     manifest["work"] = work
 
 
-def save_library_manifest(root, run_date, manifest):
+def save_library_manifest(root, run_date, manifest, *, update_latest=True):
     root = Path(root) / "run_configs"
     content = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     fingerprint = hashlib.sha256(content.encode()).hexdigest()[:16]
     snapshot = root / f"libraries.{fingerprint}.json"
     write_stable_text(snapshot, content)
-    write_stable_text(root / "library_manifest.json", content)
+    if update_latest:
+        write_stable_text(root / "library_manifest.json", content)
     write_stable_text(root / f"omnomnomics.run.{run_date}.libraries.json", content)
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter="\t", lineterminator="\n")
@@ -322,6 +323,7 @@ def save_library_manifest(root, run_date, manifest):
         writer.writerow([association["chip_id"], association["input_id"], *[association["match_values"][column] for column in manifest["match_columns"]]])
     association_path = root / f"inputs.{fingerprint}.tsv"
     write_stable_text(association_path, buffer.getvalue())
-    write_stable_text(root / "input_associations.tsv", buffer.getvalue())
+    if update_latest:
+        write_stable_text(root / "input_associations.tsv", buffer.getvalue())
     write_stable_text(root / f"omnomnomics.run.{run_date}.input_associations.tsv", buffer.getvalue())
     return str(snapshot), str(association_path)

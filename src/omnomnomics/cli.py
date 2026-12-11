@@ -25,6 +25,9 @@ import termios
 import tty
 import csv
 import json
+import tempfile
+from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 from datetime import date, datetime
 
@@ -38,6 +41,9 @@ from omnomnomics.chip_inputs import resolve_chip_inputs, validate_preparation_sc
 from omnomnomics.chip_analysis import read_regions
 from omnomnomics.library_manifest import reference_lengths
 from omnomnomics.library_manifest import build_library_manifest, load_manifest, save_library_manifest, validate_protected_targets, write_stable_text
+from omnomnomics.local_execution import (
+    ExecutionError, enter_scope, oom_kills, project_lock, project_locked, run_process, select_execution,
+)
 from omnomnomics.metadata import (
     MetadataError,
     derive_metadata_rows,
@@ -239,7 +245,8 @@ def find_latest_run_log(experiment_dir):
        sys.exit(1)
    candidates = [
        path for path in run_logs_dir.glob("omnomnomics.run.*.log")
-       if path.is_file() and ".backup" not in path.name and not path.name.endswith(".tools.log")
+       if path.is_file() and ".backup" not in path.name and ".dry-run." not in path.name
+       and not path.name.endswith(".tools.log")
    ]
    if not candidates:
        print(f"No omnomnomics run logs found in '{run_logs_dir}'. Aborting...", file=sys.stderr)
@@ -535,18 +542,24 @@ def monitor_main(argv):
    experiment_dir = Path(args.experiment_dir).expanduser().resolve()
    latest_log = find_latest_run_log(experiment_dir)
 
-   with KeypressListener() as listener:
-       while True:
-           current_log = find_latest_run_log(experiment_dir)
-           if current_log != latest_log:
-               latest_log = current_log
-           step_rows = load_step_monitor_rows(experiment_dir)
-           tail_lines = load_monitor_tail(latest_log, args.latest_lines)
-           render_monitor_screen(latest_log, step_rows, tail_lines)
-
-           if listener.wait_for_keypress(args.refresh):
-               print("Monitor stopped.")
-               return
+   try:
+       with KeypressListener() as listener:
+           while True:
+               current_log = find_latest_run_log(experiment_dir)
+               if current_log != latest_log:
+                   latest_log = current_log
+               step_rows = load_step_monitor_rows(experiment_dir)
+               tail_lines = load_monitor_tail(latest_log, args.latest_lines)
+               if ".local-" in latest_log.name and not project_locked(experiment_dir):
+                   for row in step_rows:
+                       if row["running"]:
+                           row.update(running=0, state="INTERRUPTED", state_color=ANSI_STATUS_FAIL)
+               render_monitor_screen(latest_log, step_rows, tail_lines)
+               if listener.wait_for_keypress(args.refresh):
+                   break
+   except KeyboardInterrupt:
+       pass
+   print("Monitor stopped.")
 
 
 def parse_arguments(argv=None):
@@ -619,6 +632,11 @@ def parse_arguments(argv=None):
    parser.add_argument('-a', '--appendix', help='Appendix to add to track name \n \t Default: hub')
    parser.add_argument('-k', '--keepunpaired', action='store_true', help='Keep unpaired or not in HISAT2')
    parser.add_argument('--dry-run', action='store_true', help='Validate the workflow and build the Snakemake DAG without executing jobs')
+   parser.add_argument('--execution', choices=['auto', 'slurm', 'local'], help='Execution mode. Auto selects Slurm when sbatch is on PATH. Local execution supports Linux x86-64. Default: auto.')
+   parser.add_argument('--local-cores', help='Total thread budget for local execution.')
+   parser.add_argument('--local-memory', help='Total memory budget for local execution, such as 48GiB.')
+   parser.add_argument('--local-max-parallel-jobs', help='Maximum simultaneous Snakemake jobs in local execution. Default: 1.')
+   parser.add_argument('--local-limits', choices=['strict', 'planned'], help='Strict uses Linux cgroup limits. Planned uses Snakemake resource accounting. Default: strict.')
    parser.add_argument('--site-config', help='Optional path to a site-specific config YAML. Default: $XDG_CONFIG_HOME/omnomnomics/site.yaml or ~/.config/omnomnomics/site.yaml, then packaged site config')
    parser.add_argument('--retention-policy', choices=['all', 'pruned', 'minimal'], help='Post-run output retention policy. all keeps everything, pruned keeps source inputs plus reusable downstream outputs, minimal keeps source inputs plus the requested terminal outputs. Default: all')
    parser.add_argument('--max-project-size', help='Soft project-size cap such as 200G or 800GB. Omnomnomics may delete safe intermediates and skip BigWig or trackhub creation when the cap would be exceeded.')
@@ -1348,14 +1366,19 @@ def validate_deseq_design_full_rank(metadata_path, formula):
         raise MetadataError(f"DESeq2 design validation failed: {stderr}") from exc
     return completed.stdout.strip()
 
-def setup_runtime_parameters(num_pairs, experiment_dir):
+def setup_runtime_parameters(num_pairs, experiment_dir, local_budget=None):
     print("Setup runtime parameters...")
 
     # Make directories for slurm logs, run logs, run configs and MultiQC in experiment directory
-    for folder in ("slurm_logs/controller", "run_logs", "run_configs", "MultiQC"):
+    folders = ["run_logs", "run_configs", "MultiQC"]
+    if local_budget is None:
+        folders.append("slurm_logs/controller")
+    for folder in folders:
         (Path(experiment_dir) / folder).mkdir(parents=True, exist_ok=True)
 
     # Node has 512GiB memory. Keep some margin, use 500 GiB ~ 500 000 MiB. Set Java heap initial size (Xms) to half of the max heap (THEMEM) we calculate per file
+    if local_budget:
+        return "NA", "NA"
     the_mem = 500000 // num_pairs
     the_heap_init = the_mem // 2
     the_mem = f"{the_mem}M"
@@ -1591,7 +1614,6 @@ def main():
         sys.exit(1)
 
     # Define variables for packaged workflow paths
-    workflow_root = WORKFLOW_ROOT
     workflow_config_file = DEFAULT_WORKFLOW_CONFIG
 
     #Check if packaged workflow root exists
@@ -1605,7 +1627,7 @@ def main():
         sys.exit(1)
 
     # Capture command line invocation
-    the_command = ' '.join(sys.argv)
+    the_command = shlex.join(sys.argv)
         
     # Parse command-line arguments
     args = parse_arguments(forwarded_argv)
@@ -1616,13 +1638,39 @@ def main():
         sys.exit(1)
 
     config = load_pipeline_config(workflow_config_file, site_config_file)
+    experiment_dir = str(Path(args.experiment_dir).expanduser().resolve()) if args.experiment_dir else None
+    try:
+        requested, execution, local_budget = select_execution(args, config)
+        if local_budget:
+            if not experiment_dir or not Path(experiment_dir).is_dir():
+                raise ExecutionError("Local execution requires an existing experiment directory (-i).")
+            if not shutil.which("snakemake"):
+                raise ExecutionError("Local execution requires snakemake on PATH in the pipeline environment.")
+            if local_budget.limits == "strict":
+                exit_code = enter_scope(local_budget, sys.argv[1:])
+                if exit_code is not None:
+                    sys.exit(exit_code)
+        print(f"Execution: {execution} (requested: {requested})", flush=True)
+        guard = project_lock(experiment_dir) if experiment_dir and Path(experiment_dir).is_dir() else nullcontext()
+        with guard:
+            if local_budget and any((Path(experiment_dir) / ".snakemake" / "locks").glob("*.lock")):
+                raise ExecutionError("Snakemake has a project lock. Confirm the previous run has ended "
+                                     "and resolve any stale lock before starting local execution.")
+            run_assay(assay, args, config, experiment_dir, site_config_file, local_budget, the_command)
+    except (ExecutionError, OSError) as exc:
+        print(f"Omnomnomics: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def run_assay(assay, args, config, experiment_dir, site_config_file, local_budget, the_command):
+    workflow_root = WORKFLOW_ROOT
+    workflow_config_file = DEFAULT_WORKFLOW_CONFIG
     config['WORKFLOW_ROOT'] = str(workflow_root)
     config['genome_assembly_dir'] = resolve_config_path(config['genome_assembly_dir'], workflow_root)
     config['cellranger_reference_dir'] = resolve_config_path(config['cellranger_reference_dir'], workflow_root)
     available_genomes = list_available_genomes(config['genome_assembly_dir'])
 
     # Access parsed arguments
-    experiment_dir = str(Path(args.experiment_dir).expanduser().resolve()) if args.experiment_dir else args.experiment_dir
     the_type = assay.upper()
     apply_assay_runtime_defaults(config, the_type)
     genome = args.genome
@@ -1890,6 +1938,9 @@ def main():
 
     # Setup variables
     run_date = setup_variables(experiment_dir, config)
+    if local_budget:
+        timestamp = datetime.now().strftime("%H%M%S-%f")
+        run_date += f".dry-run.local-{timestamp}" if dry_run else f".local-{timestamp}"
 
     # Resolve assay-specific public job mode to workflow execution steps
     public_step_map = ASSAY_PUBLIC_INTERNAL_STEP_MAP.get(the_type)
@@ -1960,26 +2011,33 @@ def main():
             print(f"{exc} Aborting...", file=sys.stderr)
             sys.exit(1)
 
-    # Reset selected step bookkeeping for the new run
-    reset_step_tracking(mode_steps, experiment_dir)
-    plan_path = Path(experiment_dir) / "run_logs/steps/plan.json"
-    if library_manifest:
-        write_stable_text(plan_path, json.dumps({step: len(jobs) for step, jobs in library_manifest["work"].items()}, sort_keys=True))
-    else:
-        plan_path.unlink(missing_ok=True)
+    def reset_tracking():
+        reset_step_tracking(mode_steps, experiment_dir)
+        plan_path = Path(experiment_dir) / "run_logs/steps/plan.json"
+        if library_manifest:
+            write_stable_text(plan_path, json.dumps({step: len(jobs) for step, jobs in library_manifest["work"].items()}, sort_keys=True))
+        else:
+            plan_path.unlink(missing_ok=True)
 
-    # Optionally force recomputation of selected step outputs
-    if library_manifest:
-        library_manifest_file, input_associations_file = save_library_manifest(experiment_dir, run_date, library_manifest)
-        if rerun_selected_steps and not dry_run:
+    def cleanup_selected():
+        if library_manifest:
             for jobs in library_manifest["work"].values():
                 for outputs in jobs.values():
                     for path in outputs:
                         if not remove_generated_path(path, protected_sources):
                             print(f"Preserving source input during recomputation cleanup: {path}")
-    elif rerun_selected_steps and not dry_run:
-        delete_outputs_to_be_updated(mode_steps, config, experiment_dir, protected_sources)
-    else:
+        else:
+            delete_outputs_to_be_updated(mode_steps, config, experiment_dir, protected_sources)
+
+    if not local_budget:
+        reset_tracking()
+    if library_manifest:
+        library_manifest_file, input_associations_file = save_library_manifest(
+            experiment_dir, run_date, library_manifest, update_latest=not (local_budget and dry_run),
+        )
+    if rerun_selected_steps and not dry_run and not local_budget:
+        cleanup_selected()
+    if not rerun_selected_steps:
         print("REUSING EXISTING OUTPUTS WHEN POSSIBLE")
 
     #checking input files
@@ -2152,7 +2210,7 @@ def main():
             sys.exit(1)
 
     #setting up runtime parameters (my_cores and max_time commented out for now.)
-    the_mem, the_heap_init = setup_runtime_parameters(num_pairs, experiment_dir)
+    the_mem, the_heap_init = setup_runtime_parameters(num_pairs, experiment_dir, local_budget)
 
     ## Run configuration for omnomnomics run
     run_config_data = {
@@ -2262,6 +2320,9 @@ def main():
         'MAX_PROJECT_SIZE': str(max_project_size_raw),
         'MAX_PROJECT_SIZE_BYTES': int(max_project_size_bytes)
     }
+    run_config_data["EXECUTION"] = "local" if local_budget else "slurm"
+    if local_budget:
+        run_config_data["LOCAL_BUDGET"] = dict(asdict(local_budget), job_memory_mib=local_budget.job_memory_mib)
     # Initialize the run config
     write_run_config(experiment_dir, run_date, run_config_data)
 
@@ -2269,17 +2330,10 @@ def main():
     log_file = start_log(experiment_dir, run_date, config)
 
 
-    # Call to snakemake!!
-    max_cores = str(config.get("max_nodes", 1) * config.get("cores_per_node", 1))
-    max_jobs = str(config.get("max_jobs", 100))
-    max_jobs_per_second = str(config.get("max_jobs_per_second", 2))
-    max_status_checks_per_second = str(config.get("max_status_checks_per_second", 2))
-    worker_constraint = str(config.get("worker_constraint", "") or "NA")
-    cmd = [ "snakemake",  "--profile", os.path.join(str(workflow_root), "slurm_profile"), "--snakefile", f"{workflow_root}/Snakefile.smk",
-        "--config", "config_file="+os.path.join(experiment_dir, "run_configs", f'omnomnomics.run.{run_date}.config.yaml'), "--jobs", max_jobs,
-        "--cores", max_cores, "--max-jobs-per-second", max_jobs_per_second, "--max-status-checks-per-second", max_status_checks_per_second,
-        "--default-resources", f"partition={config['partition']}", f"runtime={config['default_runtime']}", f"worker_constraint={worker_constraint}", "--rerun-triggers", "mtime", "--rerun-incomplete", "--keep-going"
-    ]
+    dispatch_args = local_budget.snakemake_args() if local_budget else slurm_snakemake_args(config, workflow_root)
+    cmd = ["snakemake", "--snakefile", f"{workflow_root}/Snakefile.smk",
+           "--config", "config_file=" + os.path.join(experiment_dir, "run_configs", f"omnomnomics.run.{run_date}.config.yaml"),
+           *dispatch_args, "--rerun-triggers", "mtime", "--rerun-incomplete", "--keep-going"]
 
     if dry_run:
         cmd.append("--dry-run")
@@ -2341,6 +2395,20 @@ def main():
 
     with open(log_file, 'a') as log:
         log.write(f"Invocation:\t{the_command}\n")
+
+    if local_budget:
+        with open(log_file, "a") as log:
+            log.write(f"Execution: local ({local_budget.limits})\n")
+        prepare = None
+        if not dry_run:
+            def prepare():
+                reset_tracking()
+                if rerun_selected_steps:
+                    cleanup_selected()
+        code = run_local_workflow(cmd, experiment_dir, run_date, log_file, local_budget, prepare)
+        if code:
+            sys.exit(code)
+        return
 
     if dry_run:
         print("")
@@ -2445,6 +2513,58 @@ def main():
     print(f"Controller job ID:\t{controller_job_id}")
     print(f"Controller log:\t{controller_log_path}")
     print("CLI finished after successful controller submission.")
+
+
+def slurm_snakemake_args(config, workflow_root):
+    worker_constraint = str(config.get("worker_constraint", "") or "NA")
+    return [
+        "--profile", str(workflow_root / "slurm_profile"),
+        "--jobs", str(config.get("max_jobs", 100)),
+        "--cores", str(config.get("max_nodes", 1) * config.get("cores_per_node", 1)),
+        "--max-jobs-per-second", str(config.get("max_jobs_per_second", 2)),
+        "--max-status-checks-per-second", str(config.get("max_status_checks_per_second", 2)),
+        "--default-resources", f"partition={config['partition']}",
+        f"runtime={config['default_runtime']}", f"worker_constraint={worker_constraint}",
+    ]
+
+
+def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare):
+    controller_path = Path(experiment_dir) / "run_logs" / f"controller.{run_date}.out"
+    env = os.environ.copy()
+    for key in ("SNAKEMAKE_PROFILE", "SLURM_JOB_ID", "SLURM_JOBID"):
+        env.pop(key, None)
+    tmpdir = Path(env.get("TMPDIR") or "/tmp").resolve()
+    if not tmpdir.is_dir() or not os.access(tmpdir, os.W_OK | os.X_OK):
+        raise ExecutionError(f"Local execution requires a writable TMPDIR: {tmpdir}")
+    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env[key] = "1"
+    budget_summary = (f"Local budget ({budget.limits}): {budget.cores} CPU threads, {budget.memory_mib} MiB total, "
+                      f"{budget.job_memory_mib} MiB for jobs, {budget.jobs} simultaneous jobs.")
+    print(budget_summary, flush=True)
+    print(f"Controller log: {controller_path}", flush=True)
+    with open(log_file, "a") as log:
+        log.write(f"{budget_summary}\nController log: {controller_path}\n")
+    with tempfile.TemporaryDirectory(prefix="omnomnomics-", dir=tmpdir) as scratch, controller_path.open("w") as controller:
+        env["TMPDIR"] = scratch
+        controller.write(f"Scratch directory: {scratch}\nSnakemake command: {shlex.join(cmd)}\n")
+        controller.flush()
+        before_oom = oom_kills() if budget.limits == "strict" else 0
+        preflight = [*cmd, "--dry-run"] if prepare else cmd
+        code = run_process(preflight, cwd=experiment_dir, env=env, log=controller)
+        if code == 0 and prepare:
+            prepare()
+            print("Local plan validated. Starting Snakemake.", flush=True)
+            code = run_process(cmd, cwd=experiment_dir, env=env, log=controller)
+        if budget.limits == "strict" and oom_kills() > before_oom:
+            print("The local cgroup killed a process at its memory limit.", file=sys.stderr)
+            code = code or 1
+            controller.write("\nLocal memory limit reached (cgroup OOM kill).\n")
+    status = "completed" if code == 0 else ("interrupted" if code in (129, 130, 143) else "failed")
+    action = "run" if prepare else "dry-run"
+    with open(log_file, "a") as log:
+        log.write(f"Local {action} {status} (exit code {code}).\n")
+    return code
+
 
 if __name__ == "__main__":
    main()

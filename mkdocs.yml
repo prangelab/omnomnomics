@@ -32,6 +32,7 @@ nav:
       - ChIP-seq: assays/chip.md
   - Operations:
       - Slurm execution: operations/slurm.md
+      - Local execution: operations/local.md
       - Storage and retention: operations/storage.md
       - Configuration: operations/configuration.md
       - Monitoring and logs: operations/monitoring.md

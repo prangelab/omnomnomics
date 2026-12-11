@@ -161,7 +161,7 @@ class LibraryFixture(unittest.TestCase):
         args = ["omnomnomics", assay, "-i", str(self.project), "-g", "test", "-j", steps, "-m", str(metadata), "--sample-name", "library", "--sample-type", "cell", "--site-config", str(site_path), "--dry-run", "--no-multiqc", "--trim-tool", "fastp", *extra]
         if assay == "chip" and "role" in rows[0]:
             args.extend(["--input-match", "cell"])
-        with patch("sys.argv", args), patch.object(cli.subprocess, "run") as dispatch, contextlib.redirect_stdout(io.StringIO()):
+        with patch("sys.argv", args), patch("omnomnomics.local_execution.shutil.which", return_value="/test/sbatch"), patch.object(cli.subprocess, "run") as dispatch, contextlib.redirect_stdout(io.StringIO()):
             cli.main()
         command = dispatch.call_args.args[0]
         self.dispatch_command = command

@@ -183,7 +183,7 @@ The DE_calling folder contains count tables and DESeq2 outputs. For RNA this is 
 Lastly, the peak_calling folder contains peak or feature BED files for ChIP-seq and ATAC-seq experiments generated from filtered BAM files. In ChIP `--broad-mode genebody`, this folder contains annotation-derived gene-body features rather than MACS3 peaks.
 
 ## Usage: 
-_Omnomnomics_ is a Snakemake pipeline with a Python CLI, packaged workflow config, site config, and a set of Snakemake rules. The CLI performs safety checks, prepares a run config, and submits the Snakemake controller as a SLURM job. The main Snakefile prepares threads and memory requirements for the rules, includes all rules, and sets up the workflow. The workflow config captures pipeline defaults, while the site config captures HPC-specific defaults. The rules perform the actual tool execution and data processing.
+_Omnomnomics_ is a Snakemake pipeline with a Python CLI, packaged workflow config, site config, and a set of Snakemake rules. The CLI performs safety checks and prepares a run config. The development version selects Slurm when `sbatch` is available and otherwise selects [local execution on Linux x86-64](docs/operations/local.md). The workflow config captures pipeline defaults and the site config captures executor settings.
 
 To invoke _Omnomnomics_, run:
 ```bash

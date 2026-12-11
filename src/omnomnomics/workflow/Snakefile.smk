@@ -25,6 +25,7 @@ from omnomnomics.storage import remove_generated_path
 from omnomnomics.library_manifest import load_manifest, write_stable_text
 from omnomnomics.preprocessing import LibraryRuntime
 from omnomnomics.chip_inputs import validate_preparation_scope
+from omnomnomics.local_execution import checked_memory_request, local_rule_resources
 
 
 # Load the configuration file from command line arguments
@@ -44,6 +45,8 @@ flow_qc_cache_root = os.path.join(experiment_dir, "run_logs", "flow_qc_cache")
 flow_qc_trim_cache_dir = os.path.join(flow_qc_cache_root, "trim_metrics")
 flow_qc_mapper_cache_dir = os.path.join(flow_qc_cache_root, "mapper_stats")
 is_worker_job = "--target-jobs" in sys.argv
+local_execution = config.get("EXECUTION") == "local"
+local_controller_log = os.path.join(experiment_dir, "run_logs", f"controller.{run_date}.out")
 os.makedirs(log_marker_dir, exist_ok=True)
 os.makedirs(tools_marker_dir, exist_ok=True)
 os.makedirs(step_log_dir, exist_ok=True)
@@ -239,6 +242,8 @@ def update_step_summary_row(summary_tsv, row):
 
 
 def worker_log_path(rule_log_subdir):
+    if local_execution:
+        return local_controller_log
     job_id = os.environ.get("SLURM_JOB_ID", "NA")
     if not rule_log_subdir or job_id == "NA":
         return "NA"
@@ -1033,8 +1038,9 @@ if not is_worker_job:
     log_it(logfile, f"Input file (MACS3): {config['INPUT']}", "PEAK CALLING SETTINGS")
     log_it(logfile, f"Broad mode: {config.get('BROAD_MODE', 'off')}")
 
-    log_it(logfile, f"{config['THEHEAPINIT']} HEAP init", "JAVA MEMORY SETTINGS")
-    log_it(logfile, f"{config['THEMEM']} memory per sample")
+    if not local_execution:
+        log_it(logfile, f"{config['THEHEAPINIT']} HEAP init", "JAVA MEMORY SETTINGS")
+        log_it(logfile, f"{config['THEMEM']} memory per sample")
 
     log_it(logfile, "Trackhub labels use derived metadata sample_id.", "TRACKHUB SETTINGS")
     log_it(logfile, "Trackhub grouping uses derived metadata sample_type.")
@@ -1366,6 +1372,9 @@ for rule_num in range(1, internal_max_rule_num + 1):
     )
     Memory_Per_Rule[f'{rule_num}'] = default_mem_mb
 
+if local_execution:
+    Threads_Per_Rule, Memory_Per_Rule = local_rule_resources(config)
+
 Runtime_Per_Rule = {}
 for rule_num in range(1, internal_max_rule_num + 1):
     runtime = master_config.get('default_runtime', 120)
@@ -1568,6 +1577,12 @@ rule all:
     input:
         all_outputs
 
+if local_execution:
+    for local_rule in workflow.rules:
+        local_rule.resources["local_jobs"] = 1
+        local_rule.resources["mem_mb"] = checked_memory_request(
+            local_rule.resources.get("mem_mb", 1024), config["LOCAL_BUDGET"]["job_memory_mib"]
+        )
 
 onsuccess:
     if not is_worker_job:

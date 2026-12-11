@@ -21,7 +21,12 @@ omnomnomics genomes --help
 | `-m`, `--metadata` | tabular metadata whose first column is `filename` |
 | `-T`, `--trim-tool` | `skewer` or `fastp`; default is Skewer |
 | `-M`, `--map-tool` | RNA mapper: HISAT2, STAR, or the lab-specific, multimapping-permissive STAR-TE preset |
-| `--dry-run` | validate and construct the DAG without submission |
+| `--execution` | `auto` (default), `slurm`, or `local` on Linux x86-64 |
+| `--local-cores` | total threads for concurrent local jobs |
+| `--local-memory` | total local memory budget, such as `48GiB` |
+| `--local-max-parallel-jobs` | maximum simultaneous local jobs, default one |
+| `--local-limits` | `strict` (default) or `planned` for local execution |
+| `--dry-run` | validate and construct the DAG without running its jobs |
 | `--rerun-selected-steps` | delete and recompute selected stage outputs |
 | `--site-config` | override the discovered user site configuration |
 | `--retention-policy` | `all`, `pruned`, or `minimal` |
@@ -29,6 +34,9 @@ omnomnomics genomes --help
 | `--keep-duplicates` | override assay default and retain duplicates |
 | `--remove-duplicates` | override assay default and remove duplicates |
 | `-X`, `--no-multiqc` | disable final MultiQC aggregation |
+
+See [local execution](../operations/local.md) for executor selection, budget
+defaults, and monitoring.
 
 ## Metadata and DE options
 

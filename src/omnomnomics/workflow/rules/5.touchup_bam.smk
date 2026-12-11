@@ -15,6 +15,8 @@ import tempfile
 
 def touchup_memory_mb(input_bam):
     base_memory = Memory_Per_Rule['5']
+    if local_execution:
+        return base_memory
     node_memory = master_config['cores_per_node'] * master_config['max_mem_per_core_mb']
     try:
         bam_size_mb = os.path.getsize(str(input_bam)) / (1024 * 1024)
@@ -78,7 +80,11 @@ rule touchup_bam:
                 filter_flags = 2820
                 markdup_args = "--no-multi-dup -ru" if duplicate_handling == "remove" else "--no-multi-dup -u"
                 stage_count = 5 if paired else 3
-                stage_threads = max(1, min(8, samcores // stage_count))
+                if local_execution:
+                    # The execution scope caps CPU when the pipe has more stages than allocated threads.
+                    stage_threads = max(0, min(8, samcores // stage_count - 1))
+                else:
+                    stage_threads = max(1, min(8, samcores // stage_count))
                 layout = "paired" if paired else "single"
                 record_step_note(
                     master_config['touchup_rule_num'],
@@ -111,13 +117,13 @@ rule touchup_bam:
                     atac_stats_path = os.path.join(outputfolder, f"{sample}.ATAC_stats.txt")
                     total_reads = int(
                         subprocess.check_output(
-                            ["samtools", "view", "-@", str(samcores), "-c", local_input],
+                        ["samtools", "view", "-@", str(samcores - 1 if local_execution else samcores), "-c", local_input],
                             text=True,
                         ).strip()
                     )
                     chrm_reads = int(
                         subprocess.check_output(
-                            ["samtools", "view", "-@", str(samcores), "-c", "-e", 'rname == "chrM"', local_input],
+                        ["samtools", "view", "-@", str(samcores - 1 if local_execution else samcores), "-c", "-e", 'rname == "chrM"', local_input],
                             text=True,
                         ).strip()
                     )

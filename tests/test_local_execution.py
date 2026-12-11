@@ -1,0 +1,237 @@
+import contextlib
+import io
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from omnomnomics import cli
+from omnomnomics import local_execution as local
+from test_chip_inputs import LibraryFixture
+
+
+class ExecutionSelectionTests(unittest.TestCase):
+    def test_auto_with_sbatch_ignores_local_site_settings(self):
+        args = cli.parse_arguments(["-i", "test"])
+        with patch.object(local.shutil, "which", return_value="/test/sbatch"):
+            self.assertEqual(local.select_execution(args, {"local": {"cores": 1}}), ("auto", "slurm", None))
+        site = {"partition": "test", "default_runtime": 30, "max_nodes": 2, "cores_per_node": 32}
+        self.assertEqual(cli.slurm_snakemake_args(site, cli.WORKFLOW_ROOT),
+                         cli.slurm_snakemake_args(dict(site, local={"cores": 1}), cli.WORKFLOW_ROOT))
+
+    def test_all_local_flags_rejected_before_slurm_side_effects(self):
+        cases = {"--local-cores": "1", "--local-memory": "8GiB",
+                 "--local-max-parallel-jobs": "1", "--local-limits": "planned"}
+        with tempfile.TemporaryDirectory() as temporary:
+            for mode in ("auto", "slurm"):
+                for flag, value in cases.items():
+                    with self.subTest(mode=mode, flag=flag):
+                        args = ["omnomnomics", "rna", "-i", temporary, "--execution", mode, "--dry-run", flag, value]
+                        with patch("sys.argv", args), patch.object(local.shutil, "which", return_value="/test/sbatch"), \
+                             patch.object(cli.subprocess, "run") as dispatch, contextlib.redirect_stderr(io.StringIO()) as err:
+                            with self.assertRaises(SystemExit) as result:
+                                cli.main()
+                        self.assertEqual(result.exception.code, 1)
+                        self.assertIn(flag, err.getvalue())
+                        dispatch.assert_not_called()
+                        self.assertEqual(list(Path(temporary).iterdir()), [])
+
+    def test_auto_selects_local_and_explicit_local_overrides_sbatch(self):
+        for mode, sbatch in (("auto", None), ("local", "/test/sbatch")):
+            with self.subTest(mode=mode):
+                args = cli.parse_arguments(["--execution", mode, "--local-cores", "2"])
+                with patch.object(local.shutil, "which", return_value=sbatch), \
+                     patch.object(local.platform, "system", return_value="Linux"), \
+                     patch.object(local.platform, "machine", return_value="x86_64"), \
+                     patch.object(local.os, "sched_getaffinity", create=True, return_value=set(range(4))):
+                    requested, execution, budget = local.select_execution(
+                        args, {"local": {"cores": 1, "memory": "8GiB"}})
+                self.assertEqual((requested, execution), (mode, "local"))
+                self.assertEqual((budget.cores, budget.memory_mib, budget.jobs, budget.limits), (2, 8192, 1, "strict"))
+
+    def test_linux_arm_and_macos_are_rejected_after_local_selection(self):
+        args = cli.parse_arguments(["--execution", "local"])
+        for system, machine in (("Linux", "aarch64"), ("Darwin", "arm64")):
+            with self.subTest(system=system), patch.object(local.platform, "system", return_value=system), \
+                 patch.object(local.platform, "machine", return_value=machine):
+                with self.assertRaisesRegex(local.ExecutionError, "Linux x86-64"):
+                    local.select_execution(args, {})
+
+    def test_project_lock_blocks_a_second_writer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertFalse(local.project_locked(temporary))
+            with local.project_lock(temporary):
+                self.assertTrue(local.project_locked(temporary))
+                with self.assertRaises(local.ExecutionError), local.project_lock(temporary):
+                    self.fail("A second writer acquired the project")
+            self.assertFalse(local.project_locked(temporary))
+
+    def test_scope_verification_requires_real_limits_and_zero_swap(self):
+        budget = local.LocalBudget(2, 8192, 1, "strict", {})
+        with tempfile.TemporaryDirectory() as temporary:
+            group = Path(temporary) / "test.scope"
+            group.mkdir()
+            (group / "cpu.max").write_text("200000 100000")
+            (group / "memory.max").write_text(str(8192 * local.MIB))
+            (group / "memory.swap.max").write_text("0")
+            with patch.object(local, "scope_cgroup", return_value=group):
+                self.assertEqual(local.verify_scope(group.name, budget), group)
+                (group / "memory.swap.max").write_text("max")
+                with self.assertRaisesRegex(local.ExecutionError, "limits are missing"):
+                    local.verify_scope(group.name, budget)
+
+    def test_interrupt_stops_a_child_that_ignores_sigint(self):
+        worker = (
+            "import pathlib, signal, time; "
+            "signal.signal(signal.SIGINT, signal.SIG_IGN); "
+            "path = pathlib.Path('heartbeat'); "
+            "\nwhile True:\n    path.write_text(str(time.monotonic())); time.sleep(0.02)\n"
+        )
+        controller = (
+            "import sys; from omnomnomics.local_execution import run_process; "
+            "sys.exit(run_process([sys.executable, '-c', sys.argv[1]]))"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            heartbeat = Path(temporary) / "heartbeat"
+            env = dict(os.environ, PYTHONPATH=str(cli.PACKAGE_ROOT.parent))
+            with subprocess.Popen([sys.executable, "-c", controller, worker], cwd=temporary, env=env) as process:
+                try:
+                    deadline = time.monotonic() + 10
+                    while not heartbeat.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(heartbeat.exists())
+                    process.send_signal(signal.SIGINT)
+                    self.assertEqual(process.wait(timeout=10), 130)
+                    value = heartbeat.read_text()
+                    time.sleep(0.12)
+                    self.assertEqual(heartbeat.read_text(), value)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+
+
+@unittest.skipUnless(shutil.which("snakemake"), "Requires Snakemake")
+class LocalSchedulerTests(unittest.TestCase):
+    def test_cores_memory_and_job_slots_limit_concurrency_independently(self):
+        snakefile = '''
+rule all:
+    input: expand("done.{sample}", sample=range(3))
+
+rule sample:
+    output: "done.{sample}"
+    threads: 2
+    resources: mem_mb=1024
+    shell: "python job.py {output}"
+'''
+        worker = r'''
+import sys, time
+from pathlib import Path
+with open("events", "a") as out:
+    out.write("+\n")
+time.sleep(0.5)
+with open("events", "a") as out:
+    out.write("-\n")
+Path(sys.argv[1]).touch()
+'''
+        for cores, memory, jobs, expected in ((2, 8192, 3, 1), (6, 2048, 3, 1), (6, 8192, 2, 2)):
+            with self.subTest(cores=cores, memory=memory, jobs=jobs), tempfile.TemporaryDirectory() as temporary:
+                project = Path(temporary)
+                (project / "Snakefile").write_text(snakefile)
+                (project / "job.py").write_text(worker)
+                budget = local.LocalBudget(cores, memory, jobs, "planned", {})
+                command = [sys.executable, "-m", "snakemake", *budget.snakemake_args()]
+                result = subprocess.run(command, cwd=project, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                running = peak = 0
+                for event in (project / "events").read_text().splitlines():
+                    running += 1 if event == "+" else -1
+                    peak = max(peak, running)
+                self.assertEqual((peak, running), (expected, 0))
+
+
+@unittest.skipUnless(shutil.which("samtools") and shutil.which("snakemake"), "Requires the pipeline environment")
+class LocalWorkflowTests(LibraryFixture):
+    def invoke_assay(self, assay, steps, *extra, memory="8GiB", limits="planned", expected_status=0):
+        site = self.root / "local site.yaml"
+        site.write_text("## Omnomnomics pipeline config ##\n" + yaml.safe_dump(
+            {"genome_assembly_dir": str(self.assembly)}))
+        arguments = [
+            assay, "-i", str(self.project), "-g", "test", "-j", steps,
+            "--site-config", str(site), "--no-multiqc", "--execution", "local",
+            "--local-cores", "2", "--local-memory", memory, "--local-max-parallel-jobs", "2",
+            "--local-limits", limits, *extra,
+        ]
+        env = dict(os.environ, SNAKEMAKE_PROFILE="profile-must-be-ignored",
+                   SLURM_JOB_ID="fake", PYTHONPATH=str(cli.PACKAGE_ROOT.parent))
+        if (local.platform.system(), local.platform.machine()) == ("Linux", "x86_64"):
+            command = [sys.executable, "-m", "omnomnomics.cli", *arguments]
+        else:
+            # Exercise the portable code and pinned DAG on the development host.
+            wrapper = (
+                "from unittest.mock import patch; from omnomnomics import cli; "
+                "p1=patch('platform.system',return_value='Linux'); p1.start(); "
+                "p2=patch('platform.machine',return_value='x86_64'); p2.start(); "
+                "p3=patch('os.sched_getaffinity',create=True,return_value={0,1}); p3.start(); "
+                "cli.main()"
+            )
+            command = [sys.executable, "-c", wrapper, *arguments]
+        result = subprocess.run(command, cwd=self.root, env=env, text=True, timeout=90,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode, expected_status, result.stdout)
+        return result.stdout
+
+    def test_rna_and_atac_index_real_bam_in_a_project_path_with_spaces(self):
+        self.project = self.root / "project with spaces"
+        self.project.mkdir()
+        for assay in ("rna", "atac"):
+            with self.subTest(assay=assay):
+                source = self.bam(f"{assay}.sorted.dups_marked.filtered.bam", folder="filtered_BAM")
+                original = source.read_bytes()
+                result = self.invoke_assay(assay, "6")
+                self.assertIn("Local plan validated", result)
+                self.assertTrue(Path(f"{source}.bai").is_file())
+                self.assertEqual(source.read_bytes(), original)
+                self.assertFalse((self.project / "slurm_logs").exists())
+                self.assertIn("Nothing to be done", self.invoke_assay(assay, "6", "--dry-run"))
+                self.assertNotIn(".dry-run.", cli.find_latest_run_log(self.project).name)
+
+    def test_over_budget_planning_preserves_previous_step_state_and_bam(self):
+        source = self.bam("a.bam", paired=True)
+        before = source.read_bytes()
+        tracking = self.project / "run_logs/steps/.step05.state"
+        tracking.mkdir(parents=True)
+        marker = tracking / "finished.marker"
+        marker.touch()
+        output = self.invoke_assay("rna", "5", "--rerun-selected-steps", memory="2GiB", expected_status=1)
+        self.assertIn("Local rule touchup_bam", output)
+        self.assertIn("4096 MiB", output)
+        self.assertTrue(marker.exists())
+        self.assertEqual(source.read_bytes(), before)
+        self.assertFalse((self.project / "filtered_BAM").exists())
+
+    def test_chip_import_and_index_use_local_resources(self):
+        source = self.bam("facility.filtered.bam", folder="filtered_BAM")
+        metadata = self.project / "metadata.tsv"
+        metadata.write_text("filename\tlibrary\tcell\trole\nfacility.filtered.bam\ta\tA\tchip\n")
+        result = self.invoke_assay("chip", "6", "-m", str(metadata), "--sample-name", "library", "--sample-type", "cell")
+        self.assertIn("rule import_filtered_bam:", result)
+        self.assertIn("local_jobs=1", result)
+        self.assertTrue((self.project / "filtered_BAM/a.filtered.bam.bai").is_file())
+        self.assertTrue(source.is_file())
+
+    @unittest.skipUnless(os.environ.get("OMNOMNOMICS_TEST_STRICT") == "1", "Requires a Linux systemd user manager")
+    def test_strict_scope_runs_real_pipeline_jobs(self):
+        self.assertEqual((local.platform.system(), local.platform.machine()), ("Linux", "x86_64"))
+        source = self.bam("test.sorted.dups_marked.filtered.bam", folder="filtered_BAM")
+        result = self.invoke_assay("rna", "6", limits="strict")
+        self.assertIn("Local budget (strict)", result)
+        self.assertTrue(Path(f"{source}.bai").is_file())
