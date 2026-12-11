@@ -26,6 +26,7 @@ from omnomnomics.library_manifest import load_manifest, write_stable_text
 from omnomnomics.preprocessing import LibraryRuntime
 from omnomnomics.chip_inputs import validate_preparation_scope
 from omnomnomics.local_execution import checked_memory_request, local_rule_resources
+from omnomnomics.metadata import strip_legacy_fastq_read_suffix
 
 
 # Load the configuration file from command line arguments
@@ -1081,17 +1082,12 @@ if technical_replicate_mode and input_file_type == ".bam":
     ]
 
 FASTQ_EXTENSIONS = (".fastq.gz", ".fq.gz", ".fastq", ".fq")
-FASTQ_READ_SUFFIX_RE = re.compile(r'(?:_R[12]|_[12]_[0-9]{3})$')
-
-
-def strip_fastq_read_suffix(sample_name):
-    return FASTQ_READ_SUFFIX_RE.sub('', sample_name)
 
 
 def normalize_sample_name(file_path, file_type):
     sample_name = os.path.basename(file_path).replace(file_type, "")
     if "fastq" in file_type or file_type.endswith(".fq.gz") or file_type.endswith(".fq"):
-        sample_name = strip_fastq_read_suffix(sample_name)
+        sample_name = strip_legacy_fastq_read_suffix(sample_name)
     sample_name = sample_name.replace(".filtered", "")
     sample_name = sample_name.replace(".sorted.dups_marked", "")
     return sample_name

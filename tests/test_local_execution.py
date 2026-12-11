@@ -280,6 +280,16 @@ class LocalWorkflowTests(LibraryFixture):
                 self.assertIn("Nothing to be done", self.invoke_assay(assay, "6", "--dry-run"))
                 self.assertNotIn(".dry-run.", cli.find_latest_run_log(self.project).name)
 
+    def test_rna_dry_run_groups_illumina_mates_by_sample_and_lane(self):
+        for sample in ("HBR", "UHR"):
+            for mate in (1, 2):
+                self.fastq(f"{sample}_L001_R{mate}_001")
+        output = self.invoke_assay("rna", "1-7", "--trim-tool", "fastp", "--dry-run")
+        self.assertRegex(output, r"(?m)^run_fastp\s+2\s*$")
+        self.assertRegex(output, r"(?m)^run_hisat2\s+2\s*$")
+        self.assertIn("sample3=HBR_L001", output)
+        self.assertIn("sample3=UHR_L001", output)
+
     def test_over_budget_planning_preserves_previous_step_state_and_bam(self):
         source = self.bam("a.bam", paired=True)
         before = source.read_bytes()

@@ -24,7 +24,12 @@ FASTQ_EXTENSIONS = (
 BIGWIG_EXTENSIONS = (".plus.bw", ".minus.bw", ".bw")
 OTHER_EXTENSIONS = (".bam", ".bai")
 FASTQ_READ_SUFFIX_RE = re.compile(r"_(?:R)?[12](?:_[0-9]{3})?$")
+LEGACY_FASTQ_READ_SUFFIX_RE = re.compile(r"(?:_R[12](?:_001)?|_[12]_[0-9]{3})$")
 LANE_SUFFIX_RE = re.compile(r"_L00[0-9]$")
+
+
+def strip_legacy_fastq_read_suffix(stem: str) -> str:
+    return LEGACY_FASTQ_READ_SUFFIX_RE.sub("", stem)
 
 
 def read_metadata_table(metadata_path: str | Path) -> tuple[list[str], list[dict[str, str]]]:

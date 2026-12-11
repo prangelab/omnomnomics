@@ -52,6 +52,7 @@ from omnomnomics.metadata import (
     normalize_metadata_filename,
     read_metadata_table,
     resolve_de_metadata,
+    strip_legacy_fastq_read_suffix,
     write_metadata_table,
 )
 
@@ -88,7 +89,6 @@ ANSI_STATUS_FAIL = "\033[38;5;203m"
 ANSI_HEADER = "\033[38;5;250m"
 ANSI_WARNING = "\033[38;5;214m"
 FASTQ_EXTENSIONS = (".fastq.gz", ".fq.gz", ".fastq", ".fq")
-FASTQ_READ_SUFFIX_RE = re.compile(r'(?:_R[12]|_[12]_[0-9]{3})$')
 MERGED_LANE_SUFFIX_RE = re.compile(r'_L00.')
 METADATA_REQUIRED_STEPS = {9, 10, 11, 12, 13, 14, 15, 16}
 ASSAY_PUBLIC_INTERNAL_STEP_MAP = {
@@ -295,14 +295,10 @@ def load_monitor_tail(log_path, latest_lines):
    return [colorize_monitor_line(line) for line in lines[-latest_lines:]]
 
 
-def strip_fastq_read_suffix(sample_name):
-   return FASTQ_READ_SUFFIX_RE.sub('', sample_name)
-
-
 def normalize_monitor_sample_name(file_path, file_type):
    sample_name = os.path.basename(file_path).replace(file_type, "")
    if "fastq" in file_type or file_type.endswith(".fq.gz") or file_type.endswith(".fq"):
-       sample_name = strip_fastq_read_suffix(sample_name)
+       sample_name = strip_legacy_fastq_read_suffix(sample_name)
    sample_name = sample_name.replace(".filtered", "")
    sample_name = sample_name.replace(".sorted.dups_marked", "")
    return sample_name
