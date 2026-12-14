@@ -131,6 +131,16 @@ def parse_genomes_arguments(argv):
         help="Print the cache path without downloading",
     )
 
+    quant_parser = subparsers.add_parser("quant-index", help="Prepare a Salmon index for an installed assembly")
+    quant_parser.add_argument("--site-config", default=argparse.SUPPRESS)
+    quant_parser.add_argument("--assembly", required=True)
+    quant_parser.add_argument("--quantifier", choices=["salmon"], default="salmon")
+    quant_parser.add_argument("--transcripts", type=Path, help="Compatible transcript FASTA (default: splice the assembly GTF)")
+    quant_parser.add_argument("--annotation-release", help="Provider and release provenance for the source annotation")
+    quant_parser.add_argument("--decoys", choices=["genome"], default="genome")
+    quant_parser.add_argument("--threads", type=int, default=4)
+    quant_parser.add_argument("--rna-quant-prefix")
+
     install_parser = subparsers.add_parser("install", help="Download and normalize one or more assemblies")
     install_parser.add_argument("--species", default="homo sapiens", help="Species search term if no assemblies are given")
     install_parser.add_argument(
@@ -275,6 +285,7 @@ def list_installed_rows(assembly_root, species=None):
                 "yes" if gtf_ok else "no",
                 "yes" if star_ok else "no",
                 "yes" if hisat2_ok else "no",
+                "yes" if any(path.glob("transcriptomes/*/indexes/salmon/*/reference.json")) else "no",
                 str(path),
             )
         )
@@ -283,7 +294,7 @@ def list_installed_rows(assembly_root, species=None):
 
 
 def print_installed_rows(rows, limit):
-    header = ["name", "fasta", "gtf", "star", "hisat2", "path"]
+    header = ["name", "fasta", "gtf", "star", "hisat2", "salmon", "path"]
     print("\t".join(header))
     for row in rows[:limit]:
         print("\t".join(str(field) for field in row))
@@ -958,6 +969,24 @@ def genomes_main(argv, workflow_root, workflow_config_file, default_site_config)
         "local": "installed",
         "motif-db": "motifs",
     }.get(args.genomes_command, args.genomes_command)
+
+    if genomes_command == "quant-index":
+        from omnomnomics.rna_quant import build_reference
+
+        prefix = args.rna_quant_prefix or config.get("rna_quant_prefix")
+        if not prefix or args.threads < 1:
+            raise SystemExit("Set rna_quant_prefix and choose at least one thread.")
+        root = Path(config["genome_assembly_dir"])
+        if args.assembly not in {entry.name for entry in root.iterdir() if entry.is_dir()}:
+            raise SystemExit(f"Unknown installed assembly: {args.assembly}")
+        try:
+            manifest = build_reference(root / args.assembly, prefix, parse_gtf_attributes,
+                                       provider_fasta=args.transcripts, release=args.annotation_release,
+                                       threads=args.threads)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f"Salmon reference preparation failed: {exc}") from exc
+        print(f"Salmon reference: {manifest}")
+        return
 
     if genomes_command == "installed":
         rows = list_installed_rows(config["genome_assembly_dir"], getattr(args, "species", None))

@@ -17,6 +17,7 @@ rule run_skewer:
     wildcard_constraints:
         sample=preparation_pattern(1, rule_layout_paired)
     input:
+        settings=lambda wildcards: salmon_plan["trim_specs"][wildcards.sample] if salmon_plan else [],
         fastq1=lambda wildcards: resolve_fastq_input(
             wildcards.sample,
             "R1" if rule_layout_paired else "SE",
@@ -56,7 +57,8 @@ rule run_skewer:
             pigz_version = subprocess.check_output(["pigz", "--version"], stderr=subprocess.STDOUT)
             log_once(logfile, "step1.pigz_version", "\n"+pigz_version.decode("utf-8"), "PIGZ VERSION")
 
-            sanity_check_dir(logfile, inputfolder,  master_config['input_file_types'][master_config['trim_rule_num']-1], "step1.sanity")
+            if not salmon_plan:
+                sanity_check_dir(logfile, inputfolder,  master_config['input_file_types'][master_config['trim_rule_num']-1], "step1.sanity")
 
             if seq_type == "ATAC":
                 adapter_option = "-x CTGTCTCTTATACACATCT -y AGATGTGTATAAGAGACAG" if sample_is_paired(sample) else "-x CTGTCTCTTATACACATCT"

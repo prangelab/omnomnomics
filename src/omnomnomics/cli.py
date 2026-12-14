@@ -31,12 +31,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from datetime import date, datetime
 
-from omnomnomics import __version__
+from omnomnomics import __version__, rna_quant
 from omnomnomics.de_app import main as de_app_main
 from omnomnomics.de_config import DEConfigError, resolve_de_config
 from omnomnomics.genomes import genomes_main
 from omnomnomics.helpers import create_track_color_table_main, display_track_color_table_main
-from omnomnomics.storage import capture_source_protection, remove_generated_path
+from omnomnomics.storage import capture_source_protection, remove_generated_path, source_protects_path
 from omnomnomics.chip_inputs import resolve_chip_inputs, validate_preparation_scope
 from omnomnomics.chip_analysis import read_regions
 from omnomnomics.library_manifest import reference_lengths
@@ -575,7 +575,12 @@ def parse_arguments(argv=None):
    parser.add_argument('--fastp-adapter-mode', choices=sorted(FASTP_ADAPTER_MODES), help='fastp adapter handling mode. assay resolves to Nextera for ATAC and overlap trimming for RNA/ChIP. auto_detect enables --detect_adapter_for_pe for paired-end input. Default: assay')
    parser.add_argument('--fastp-adapter-sequence', help='Adapter sequence for fastp read 1 when --fastp-adapter-mode explicit is used.')
    parser.add_argument('--fastp-adapter-sequence-r2', help='Adapter sequence for fastp read 2 when --fastp-adapter-mode explicit is used with paired-end input.')
-   parser.add_argument('-M', '--map-tool', help='Mapping tool choice. Can be HISAT2, STAR, or STAR_TE. STAR(_TE) can only be used for RNA-seq data. \n \t Default: HISAT2')
+   parser.add_argument('-M', '--map-tool', help='Step 3 method: HISAT2, STAR, STAR_TE, or RNA-only Salmon. STAR(_TE) can only be used for RNA-seq data. \n \t Default: HISAT2')
+   parser.add_argument('--rna-quant-prefix', help='Prefix of the locked optional RNA quantification environment.')
+   parser.add_argument('--salmon-reference', help='Path to a prepared Salmon reference.json when several references exist.')
+   parser.add_argument('--salmon-library-type', type=str.upper, default="A", help='Salmon library type (default: automatic).')
+   parser.add_argument('--salmon-fragment-mean', type=float, help='Mean single-end fragment length, in bases.')
+   parser.add_argument('--salmon-fragment-sd', type=float, help='Single-end fragment length standard deviation.')
    parser.add_argument('--de-formula', help='Explicit DESeq2 design formula for step 12. If provided, it overrides --de-columns and --de-block.')
    parser.add_argument('--de-config', action='append', help='Optional YAML file with DE analysis settings for step 12. Can be passed multiple times to run multiple DE analyses sequentially.')
    parser.add_argument('--de-out-dir', help='Optional DE output subdirectory inside the DE_calling folder. Overrides de_config io.out_dir.')
@@ -1337,7 +1342,7 @@ def validate_metadata_sample_ids(derived_rows, expected_sample_ids, allow_extra_
     )
 
 
-def validate_deseq_design_full_rank(metadata_path, formula):
+def validate_deseq_design_full_rank(metadata_path, formula, *, require_residual_df=False):
     r_expression = (
         "args <- commandArgs(trailingOnly = TRUE); "
         "metadata_path <- args[[1]]; "
@@ -1348,7 +1353,9 @@ def validate_deseq_design_full_rank(metadata_path, formula):
         "model_matrix <- model.matrix(design, data = metadata); "
         "if (nrow(model_matrix) == 0) stop('Design matrix is empty.'); "
         "if (qr(model_matrix)$rank < ncol(model_matrix)) stop('Design matrix is not full rank.'); "
-        "cat('Design formula OK\\n')"
+        + ("if (nrow(model_matrix) <= ncol(model_matrix)) stop('Design has no residual degrees of freedom.'); "
+           if require_residual_df else "")
+        + "cat('Design formula OK\\n')"
     )
     try:
         completed = subprocess.run(
@@ -1941,9 +1948,10 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
 
     # Setup variables
     run_date = setup_variables(experiment_dir, config)
-    if local_budget:
+    if local_budget or map_tool == "salmon":
         timestamp = datetime.now().strftime("%H%M%S-%f")
-        run_date += f".dry-run.local-{timestamp}" if dry_run else f".local-{timestamp}"
+        executor = "local" if local_budget else "slurm"
+        run_date += f".dry-run.{executor}-{timestamp}" if dry_run else f".{executor}-{timestamp}"
 
     # Resolve assay-specific public job mode to workflow execution steps
     public_step_map = ASSAY_PUBLIC_INTERNAL_STEP_MAP.get(the_type)
@@ -1951,10 +1959,39 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         print(f"No public step map is defined for assay type {the_type}. Aborting...", file=sys.stderr)
         sys.exit(1)
     public_max_step = max(public_step_map)
-    public_mode_steps = resolve_public_mode_steps(mode, public_max_step)
+    salmon_route = map_tool == "salmon"
+    previous_method = rna_quant.project_method(experiment_dir) if the_type == "RNA" else None
+    if salmon_route and the_type != "RNA":
+        raise ExecutionError("-M salmon is only available for RNA.")
+    if previous_method and (previous_method == "salmon") != salmon_route:
+        raise ExecutionError(f"This project uses {previous_method}. Choose a separate experiment directory to switch methods.")
+    if salmon_route and (create_homer_tagdirs or args.remove_duplicates or args.keep_duplicates or keep_unpaired):
+        raise ExecutionError("BAM filtering, unpaired BAM output and HOMER export require an RNA genome aligner.")
+    fragment_settings = (args.salmon_fragment_mean, args.salmon_fragment_sd)
+    if any(value is not None for value in fragment_settings) and not all(
+        value is not None and math.isfinite(value) and value > 0 for value in fragment_settings
+    ):
+        raise ExecutionError("Give both --salmon-fragment-mean and --salmon-fragment-sd as positive values.")
+    if not salmon_route and (args.rna_quant_prefix or args.salmon_reference or
+                             args.salmon_library_type != "A" or fragment_settings[0] is not None):
+        raise ExecutionError("RNA quantification settings require -M salmon.")
+    public_mode_steps = (
+        list(rna_quant.SALMON_STEPS) if salmon_route and mode in {"auto", "all"}
+        else resolve_public_mode_steps(mode, public_max_step)
+    )
+    if salmon_route:
+        unsupported = sorted(set(public_mode_steps) - set(rna_quant.SALMON_STEPS))
+        if unsupported:
+            raise ExecutionError(f"RNA steps {unsupported} require genome alignment. "
+                                 "Salmon supports steps 1, 2, 3, 11 and 12. Use -j all for the full Salmon route.")
+    step_description = describe_public_steps(the_type, public_mode_steps)
+    if salmon_route:
+        step_description = step_description.replace("(align reads)", "(Salmon transcript quantification)").replace(
+            "(count reads)", "(tximport gene aggregation)"
+        )
     mode_steps = map_public_to_internal_steps(the_type, public_mode_steps)
     print(f"PUBLIC MODE STEPS = {public_mode_steps}")
-    print(f"PUBLIC STEP PLAN = {describe_public_steps(the_type, public_mode_steps)}")
+    print(f"PUBLIC STEP PLAN = {step_description}")
 
     # Check if pipeline needed or user first has to run separate scripts
     if 10 in mode_steps and the_type == "RNA":
@@ -1969,9 +2006,10 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         if not mode_steps:
             print("For the rest no steps to run. Done!")
             return
-    print(f"SELECTED PUBLIC STEPS = {describe_public_steps(the_type, public_mode_steps)}")
+    print(f"SELECTED PUBLIC STEPS = {step_description}")
 
     prederived_metadata = None
+    salmon_plan = None
     library_manifest = None
     previous_library_manifest = None
     library_manifest_file = "NA"
@@ -1998,15 +2036,41 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
                     experiment_dir, resolved_inputs, mode_steps, genome, config['genome_assembly_dir'], manifest_config,
                     previous=previous_library_manifest,
                 )
-    except (MetadataError, ValueError) as exc:
+        if salmon_route:
+            rows = prederived_metadata[1] if prederived_metadata else []
+            salmon_plan = rna_quant.plan_salmon(
+                experiment_dir, Path(config["genome_assembly_dir"]) / genome, args, config, mode_steps, rows,
+            )
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         print(f"{exc} Aborting...", file=sys.stderr)
         sys.exit(1)
 
     original_sources = [path for library in (library_manifest or {}).get("libraries", []) for path in library["original_sources"]]
-    known_generated = (previous_library_manifest or {}).get("generated_paths", [])
+    known_generated = list((previous_library_manifest or {}).get("generated_paths", []))
+    if salmon_plan and 1 not in mode_steps:
+        trim_root = Path(experiment_dir) / config["output_folders"][0]
+        specs_root = Path(experiment_dir) / "run_configs/salmon"
+        for lanes in salmon_plan["reads"].values():
+            for lane in lanes:
+                recorded = (specs_root / f"trim/{lane['unit']}.json").is_file()
+                suffixes = ("_R1", "_R2") if salmon_plan["paired"] else ("",)
+                expected = [str(trim_root / f"{lane['unit']}{suffix}.trimmed.fastq.gz") for suffix in suffixes]
+                if recorded and lane["paths"] == expected:
+                    known_generated.extend(lane["paths"])
+                else:
+                    original_sources.extend(lane["paths"])
+        if 11 in mode_steps and 3 not in mode_steps:
+            original_sources.extend(str(Path(experiment_dir) / "RNA_quant/salmon" / sample)
+                                    for sample in salmon_plan["samples"]
+                                    if not (specs_root / f"samples/{sample}.json").exists())
     source_protection_file, protected_sources = capture_source_protection(
         experiment_dir, config, additional_sources=(INPUT, metadata, chip_regions_bed, *original_sources), generated_paths=known_generated,
     )
+    if salmon_plan and 3 in mode_steps:
+        for sample in salmon_plan["samples"]:
+            path = Path(experiment_dir) / "RNA_quant/salmon" / sample
+            if source_protects_path(path, protected_sources):
+                raise ExecutionError(f"Salmon would replace a protected input: {path}.")
     if library_manifest:
         try:
             validate_protected_targets(library_manifest, protected_sources)
@@ -2017,12 +2081,18 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
     def reset_tracking():
         reset_step_tracking(mode_steps, experiment_dir)
         plan_path = Path(experiment_dir) / "run_logs/steps/plan.json"
-        if library_manifest:
+        if salmon_plan:
+            lanes = sum(map(len, salmon_plan["reads"].values()))
+            totals = {1: lanes, 2: lanes, 3: len(salmon_plan["samples"]), 11: 1, 12: 1}
+            write_stable_text(plan_path, json.dumps({step: totals[step] for step in mode_steps}, sort_keys=True))
+        elif library_manifest:
             write_stable_text(plan_path, json.dumps({step: len(jobs) for step, jobs in library_manifest["work"].items()}, sort_keys=True))
         else:
             plan_path.unlink(missing_ok=True)
 
     def cleanup_selected():
+        if salmon_plan:
+            return
         if library_manifest:
             for jobs in library_manifest["work"].values():
                 for outputs in jobs.values():
@@ -2032,7 +2102,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         else:
             delete_outputs_to_be_updated(mode_steps, config, experiment_dir, protected_sources)
 
-    if not local_budget:
+    if not local_budget and (not salmon_plan or not dry_run):
         reset_tracking()
     if library_manifest:
         library_manifest_file, input_associations_file = save_library_manifest(
@@ -2044,7 +2114,17 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         print("REUSING EXISTING OUTPUTS WHEN POSSIBLE")
 
     #checking input files
-    if library_manifest:
+    if salmon_plan:
+        units = [lane for lanes in salmon_plan["reads"].values() for lane in lanes]
+        num_files = sum(len(unit["paths"]) for unit in units)
+        num_pairs = len(units) or len(salmon_plan["samples"])
+        paired = salmon_plan["paired"]
+        input_folder_mod_range_min = "FASTQ" if 1 in mode_steps else "trimmed_FASTQ"
+        input_file_type_mod_range_min = ".fastq.gz"
+        print(f"Salmon: {len(salmon_plan['samples'])} biological samples, {len(units)} FASTQ units.")
+        if "index" in salmon_plan:
+            print(f"Salmon reference: {salmon_plan['reference_file']}")
+    elif library_manifest:
         libraries = library_manifest["libraries"]
         num_files = len({path for library in libraries for path in library["source_paths"]})
         num_pairs = sum(max(1, len(library["units"])) for library in libraries)
@@ -2103,7 +2183,9 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
                 config.get('analyzepeaksde_rule_num'),
             }
             metadata_sample_id_steps = {step for step in metadata_sample_id_steps if isinstance(step, int)}
-            if library_manifest:
+            if salmon_plan:
+                derived_rows = rna_quant.biological_metadata(derived_rows)
+            elif library_manifest:
                 pass
             elif metadata_sample_id_steps and min(mode_steps) in metadata_sample_id_steps:
                 count_table_path = os.path.join(
@@ -2203,14 +2285,56 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
                 write_metadata_table(experiment_metadata_path, derived_fieldnames, [row for row in derived_rows if row["role"] == "chip"])
 
             if 12 in mode_steps:
-                validation_message = validate_deseq_design_full_rank(
-                    derived_metadata_path,
-                    resolved_de_formula,
-                )
-                print(validation_message)
+                formulas = [item["design"]["formula"] for item in resolved_de_configs] if salmon_plan else [resolved_de_formula]
+                for formula in dict.fromkeys(formulas):
+                    validation_message = validate_deseq_design_full_rank(
+                        derived_metadata_path, formula, require_residual_df=bool(salmon_plan),
+                    )
+                    print(validation_message)
         except MetadataError as exc:
             print(f"{exc} Aborting...", file=sys.stderr)
             sys.exit(1)
+
+    if salmon_plan:
+        root = Path(experiment_dir)
+        specs = root / "run_configs/salmon"
+
+        def save_spec(relative_path, value):
+            path = specs / relative_path
+            if dry_run and (not path.exists() or rna_quant.read_json(path) != value):
+                path = root / "run_configs" / f"salmon.dry-run.{run_date}" / relative_path
+            rna_quant.write_json(path, value)
+            return str(path)
+
+        if set(mode_steps) & {1, 3}:
+            for lanes in salmon_plan["reads"].values():
+                for lane in lanes:
+                    lane["sha256"] = [rna_quant.sha256(path) for path in lane["paths"]]
+        if 1 in mode_steps:
+            trim_settings = {
+                "trimmer": trim_tool, "adapter_mode": fastp_adapter_mode,
+                "adapter_r1": fastp_adapter_sequence, "adapter_r2": fastp_adapter_sequence_r2,
+            }
+            salmon_plan["trim_specs"] = {
+                lane["unit"]: save_spec(f"trim/{lane['unit']}.json", {"lane": lane, **trim_settings})
+                for lanes in salmon_plan["reads"].values() for lane in lanes
+            }
+        if 3 in mode_steps:
+            salmon_plan["sample_specs"] = {}
+            for sample, lanes in salmon_plan["reads"].items():
+                salmon_plan["sample_specs"][sample] = save_spec(f"samples/{sample}.json", {
+                    **{key: salmon_plan[key] for key in ("index_id", "salmon_version", "libtype", "frag_mean", "frag_sd")},
+                    "sample": sample,
+                    "lanes": lanes,
+                })
+        if 11 in mode_steps:
+            salmon_plan["import_spec"] = save_spec("cohort.json", {
+                key: salmon_plan[key] for key in ("samples", "index_id", "mapping_sha256", "tximport_version")
+            })
+        if 12 in mode_steps:
+            salmon_plan["de_spec"] = save_spec("de.json", {"metadata": derived_rows, "analysis": resolved_de_configs})
+        if not dry_run:
+            rna_quant.write_json(root / "run_configs/rna_quant.project.json", {"method": "salmon", "schema": 1})
 
     #setting up runtime parameters (my_cores and max_time commented out for now.)
     the_mem, the_heap_init = setup_runtime_parameters(num_pairs, experiment_dir, local_budget)
@@ -2244,6 +2368,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         'SOURCE_PROTECTION_FILE': source_protection_file,
         'PROTECTED_SOURCE_PATHS': protected_sources,
         'LIBRARY_MANIFEST_FILE': library_manifest_file,
+        'SALMON_PLAN': salmon_plan,
         'INPUT_ASSOCIATIONS_FILE': input_associations_file,
         'BROAD_MODE': broad_mode,
         'CHIP_BROAD_QVALUE': chip_broad_qvalue,
@@ -2372,7 +2497,8 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         cmd.append("--forcerun")
         for i in mode_steps:
             routine = config['routines'][i-1]
-            rule_name = config[routine][selected_routines[f'selected_routine_{routine}']]
+            rule_name = (rna_quant.SALMON_RULES[i] if salmon_route and i in rna_quant.SALMON_RULES
+                         else config[routine][selected_routines[f'selected_routine_{routine}']])
             selected_rule_names.append(rule_name)
             allowed_rule_names.append(rule_name)
             companions = [name for name in companion_allowed_rules.get(rule_name, []) if the_type == "CHIP" or not name.startswith("chip_")]

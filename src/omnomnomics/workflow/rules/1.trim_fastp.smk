@@ -19,6 +19,7 @@ rule run_fastp:
     wildcard_constraints:
         sample=preparation_pattern(1, rule_layout_paired)
     input:
+        settings=lambda wildcards: salmon_plan["trim_specs"][wildcards.sample] if salmon_plan else [],
         fastq1=lambda wildcards: resolve_fastq_input(
             wildcards.sample,
             "R1" if rule_layout_paired else "SE",
@@ -60,7 +61,8 @@ rule run_fastp:
             fastp_version = subprocess.check_output(["fastp", "--version"], stderr=subprocess.STDOUT)
             log_once(logfile, "step1.fastp_version", "\n" + fastp_version.decode("utf-8"), "FASTP VERSION")
 
-            sanity_check_dir(logfile, inputfolder, master_config['input_file_types'][master_config['trim_rule_num'] - 1], "step1.sanity")
+            if not salmon_plan:
+                sanity_check_dir(logfile, inputfolder, master_config['input_file_types'][master_config['trim_rule_num'] - 1], "step1.sanity")
 
             tmpdir_root = os.environ.get("TMPDIR")
             local_workdir = tempfile.mkdtemp(prefix=f"{sample}.", dir=tmpdir_root if tmpdir_root else None)

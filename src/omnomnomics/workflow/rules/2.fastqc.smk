@@ -44,15 +44,15 @@ rule run_fastqc:
             if sample_is_paired(wildcards.sample):
                 record_step_note(master_config['qc_rule_num'], wildcards.sample, "running_fastqc_paired_end")
                 fastqc_command = f"""
-                    fastqc -t {threads} -o {outputfolder} {input.trimmed_fastq1} {input.trimmed_fastq2}
+                    fastqc -t {threads} -o {shlex.quote(outputfolder)} {shlex.quote(input.trimmed_fastq1)} {shlex.quote(input.trimmed_fastq2)}
                 """
             else:
                 record_step_note(master_config['qc_rule_num'], wildcards.sample, "running_fastqc_single_end")
                 fastqc_command = f"""
-                    fastqc -t {threads} -o {outputfolder} {input.trimmed_fastq1}
+                    fastqc -t {threads} -o {shlex.quote(outputfolder)} {shlex.quote(input.trimmed_fastq1)}
                 """
 
-            fastqc_command = " ".join(fastqc_command.split())
+            fastqc_command = fastqc_command.strip()
             record_step_command(master_config['qc_rule_num'], wildcards.sample, fastqc_command)
 
             # Run the FastQC command

@@ -35,3 +35,35 @@ requires duplicate removal; retaining RNA duplicates is the assay-aware default.
 For storage-constrained projects, `--retention-policy pruned` preserves reusable
 filtered BAMs while removing bulky upstream intermediates after they are safe to
 delete.
+
+## Transcript-based quantification with Salmon
+
+With the optional Linux x86-64 environment, select `-M salmon` to quantify
+annotated transcripts and run gene-level DE. The full plan is steps
+`1-3,11-12`. Trimming and FastQC work per technical unit. Step 3 quantifies
+all lanes of each biological sample together, using the sample identities
+from `-m` and `--sample-name`. Step 11 aggregates to genes with tximport.
+Step 12 imports the saved counts and effective lengths into DESeq2.
+
+Create the locked optional component from the repository root and set
+`rna_quant_prefix` to the new absolute prefix in your site configuration.
+The installer uses `python3` to verify the installed archive inventory.
+
+```bash
+bash scripts/create_locked_environment.sh rna-quant /path/to/omnomnomics-rna-quant
+omnomnomics genomes quant-index --site-config site.yaml --assembly GRCh38 --threads 4
+omnomnomics rna -i EXPERIMENT -g GRCh38 -m metadata.tsv --sample-name sample \
+  --de-columns condition --site-config site.yaml -M salmon -j auto --dry-run
+```
+
+The index uses the installed genome FASTA and GTF. A provider transcript
+FASTA can be selected with `--transcripts` and `--annotation-release`. If
+several indexes exist, pass the desired `reference.json` with
+`--salmon-reference`. On Slurm, run index preparation as its own batch job.
+
+`-j 3` starts with trimmed FASTQ, `-j 11` with completed sample quants and
+their reference, and `-j 12` with the saved tximport bundle. Supply the
+same biological identities for those stages. The quantification route
+produces no genome BAMs, BigWigs or hubs. Its first release is for
+conventional fragmented bulk RNA. Set `--salmon-library-type` explicitly
+when the library protocol is known. See the [design and acceptance plan](../development/rna-transcript-quantification-plan.md).

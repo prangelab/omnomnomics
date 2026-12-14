@@ -26,3 +26,6 @@ heavy_io_constraint:
 # External genome resources
 genome_assembly_dir: "{HOME}/genomes/assemblies"
 cellranger_reference_dir: "{HOME}/genomes/cellranger"
+
+# Absolute prefix of the optional locked Salmon and tximport environment.
+rna_quant_prefix:

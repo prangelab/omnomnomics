@@ -1,0 +1,9 @@
+name: omnomnomics-rna-quant
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - bioconda::salmon=2.12.0=hfa8f182_0
+  - bioconda::bioconductor-tximport=1.38.2=r45hdfd78af_0
+  - conda-forge::r-base=4.5.2=hc038350_1

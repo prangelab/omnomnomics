@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-component="${1:?Usage: create_locked_environment.sh main|idr|spp|explorer PREFIX}"
+component="${1:?Usage: create_locked_environment.sh main|idr|spp|explorer|rna-quant PREFIX}"
 prefix="${2:?Provide a new environment prefix}"
 case "$component" in
   main) name=omnomnomics ;;
   idr) name=omnomnomics-idr ;;
   spp) name=omnomnomics-spp ;;
   explorer) name=omnomnomics-explorer ;;
+  rna-quant) name=omnomnomics-rna-quant ;;
   *) printf 'Unknown environment: %s\n' "$component" >&2; exit 2 ;;
 esac
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
@@ -25,8 +26,15 @@ test -s "$lock_dir/$name-lock.yml"
 micromamba_bin="${MICROMAMBA_EXE:-$(type -P micromamba || true)}"
 test -x "$micromamba_bin"
 "$micromamba_bin" --no-rc create --yes --prefix "$prefix" --file "$lock_dir/$name-lock.yml"
-"$prefix/bin/python" "$repo/scripts/release/verify_environment.py" \
+verifier="$prefix/bin/python"
+if [[ "$component" == rna-quant ]]; then
+  verifier="$(type -P python3)"
+fi
+"$verifier" "$repo/scripts/release/verify_environment.py" \
   --prefix "$prefix" --packages "$lock_dir/$name.packages.json"
+if [[ "$component" == rna-quant ]]; then
+  "$prefix/bin/salmon" --version
+fi
 if [[ "$component" == idr ]]; then
   "$prefix/bin/idr" --version
 else

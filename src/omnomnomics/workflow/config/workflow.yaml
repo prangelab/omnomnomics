@@ -74,6 +74,7 @@ map:
   - "run_hisat2"
   - "run_star"
   - "run_star_te"
+  - "quantify_salmon"
 merge:
   - "merge_bam"
 touchup:
@@ -312,7 +313,7 @@ chromatin_rule_runtime:
   - 240
 
 
-MAPPERS: ["hisat2", "star", "star_te"]
+MAPPERS: ["hisat2", "star", "star_te", "salmon"]
 TRIMMERS: ["fastp", "skewer"]
 TYPES: ["RNA", "CHIP", "ATAC"]
 GENOMES: ["hg38", "mm10", "mm39", "GRCh38.p14", "GRCm39"]

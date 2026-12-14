@@ -21,11 +21,13 @@ import re
 import hashlib
 import shlex
 import json
+import subprocess
 from omnomnomics.storage import remove_generated_path
 from omnomnomics.library_manifest import load_manifest, write_stable_text
 from omnomnomics.preprocessing import LibraryRuntime
 from omnomnomics.chip_inputs import validate_preparation_scope
 from omnomnomics.local_execution import checked_memory_request, local_rule_resources
+from omnomnomics import rna_quant
 from omnomnomics.metadata import strip_legacy_fastq_read_suffix
 
 
@@ -47,6 +49,11 @@ flow_qc_trim_cache_dir = os.path.join(flow_qc_cache_root, "trim_metrics")
 flow_qc_mapper_cache_dir = os.path.join(flow_qc_cache_root, "mapper_stats")
 is_worker_job = "--target-jobs" in sys.argv
 local_execution = config.get("EXECUTION") == "local"
+salmon_plan = config.get("SALMON_PLAN")
+salmon_units = {lane["unit"]: lane["paths"] for lanes in salmon_plan["reads"].values()
+                for lane in lanes} if salmon_plan else {}
+salmon_root = os.path.join(experiment_dir, "RNA_quant", "salmon")
+rna_import_dir = os.path.join(experiment_dir, rna_quant.QUANT_BUNDLE)
 local_controller_log = os.path.join(experiment_dir, "run_logs", f"controller.{run_date}.out")
 os.makedirs(log_marker_dir, exist_ok=True)
 os.makedirs(tools_marker_dir, exist_ok=True)
@@ -156,6 +163,8 @@ def maybe_log_tool_event(heading, message):
 
 
 def expected_sample_count_for_step(step_num):
+    if salmon_plan and step_num == 3:
+        return len(salmon_plan["samples"])
     if globals().get("library_runtime") and step_num <= 7:
         return len(library_runtime.work.get(str(step_num), {}))
     if step_num in {1, 2, 3}:
@@ -347,6 +356,7 @@ def finish_step_sample(step_num, sample, rule_log_subdir, start_time, status):
 
 onstart:
     initialize_library_progress()
+    initialize_salmon_progress()
     # Upon start, log the start time of the pipeline
     global start_time
     start_time = time.time()
@@ -474,6 +484,27 @@ def initialize_library_progress():
             open(paths["finished_marker"], "a").close()
 
 
+def initialize_salmon_progress():
+    if not salmon_plan or is_worker_job:
+        return
+    dag = getattr(workflow, "dag", None) or getattr(getattr(workflow, "scheduler", None), "dag", None)
+    if dag is None:
+        return
+    pending = set(dag.needrun_jobs())
+    for job in dag.jobs:
+        if job in pending:
+            continue
+        step = salmon_rule_steps.get(job.rule.name)
+        if step is None:
+            continue
+        sample = getattr(job.wildcards, "sample", "aggregate")
+        paths = ensure_step_tracking_dirs(step)
+        open(os.path.join(paths["completed_dir"], sample), "a").close()
+        update_step_summary_row(paths["summary_tsv"], {"sample": sample, "status": "REUSED"})
+        if len(os.listdir(paths["completed_dir"])) == expected_sample_count_for_step(step):
+            open(paths["finished_marker"], "a").close()
+
+
 def sample_is_paired(sample):
     return library_runtime.paired(sample) if library_runtime else config["PAIRED"]
 
@@ -483,6 +514,8 @@ def preparation_pattern(step, paired=None):
 
 
 def preparation_trimmed_input(sample, read):
+    if salmon_plan and 1 not in themode:
+        return salmon_units[sample][read - 1] if read <= len(salmon_units[sample]) else []
     if library_runtime:
         return library_runtime.trimmed(sample, read)
     if read == 2 and not config["PAIRED"]:
@@ -949,6 +982,9 @@ def retention_keep_dirs(retention_policy, themode, thetype):
     return keep_dirs
 
 def apply_retention_policy(logfile, retention_policy, themode, thetype):
+    if globals().get("salmon_plan"):
+        apply_salmon_retention()
+        return
     if retention_policy == "all":
         log_it(logfile, "Retention policy 'all': keeping all pipeline outputs.", "RETENTION POLICY")
         return
@@ -1115,6 +1151,8 @@ def fastq_candidate_names(sample, read_label):
 
 
 def resolve_fastq_input(sample, read_label, input_subdir):
+    if salmon_plan:
+        return salmon_units[sample][1 if read_label == "R2" else 0]
     if library_runtime:
         return library_runtime.raw(sample, 2 if read_label == "R2" else 1)
     input_dir = os.path.join(experiment_dir, input_subdir)
@@ -1261,6 +1299,11 @@ merge_bam_passthrough_wildcard_pattern = (
     else r"$.^"
 )
 
+
+if salmon_plan:
+    samples = lane_samples = sorted(salmon_units)
+    samples2 = salmon_plan["samples"]
+    lane_sample_wildcard_pattern = "|".join(re.escape(sample) for sample in samples) or r"$.^"
 
 preprocessing_samples = samples2
 input_samples = []
@@ -1437,10 +1480,39 @@ def coverage_track_outputs(sample):
     return [f"{folder}/{sample}.{suffix}" for suffix in suffixes]
 
 
+salmon_rule_steps = {
+    "run_fastp": 1, "run_skewer": 1, "run_fastqc": 2, "quantify_salmon": 3,
+    "import_rna_quant": 11, "call_DE": 12,
+}
+if salmon_plan and 3 in themode:
+    # Each worker holds an index and mapping state.
+    index_mib = (salmon_plan["index_bytes"] + (1 << 20) - 1) >> 20
+    Memory_Per_Rule["3"] = max(Memory_Per_Rule["3"], 2048 + 2 * index_mib)
+    if not local_execution and Memory_Per_Rule["3"] > master_config["min_slice_mem"]:
+        mem_per_core = master_config["max_mem_per_core_mb"]
+        needed_cores = (Memory_Per_Rule["3"] + mem_per_core - 1) // mem_per_core
+        minimum, maximum = get_rule_core_limits(3)
+        if needed_cores > maximum:
+            raise ValueError(f"Salmon index requires {needed_cores} cores for its estimated memory on this site; "
+                             f"the maximum for step 3 is {maximum}.")
+        Threads_Per_Rule["3"] = max(minimum, needed_cores)
+if salmon_plan and 11 in themode:
+    Threads_Per_Rule["11"] = 1 if local_execution else master_config["min_slice_cores"]
+
 valid_smk_files = check_and_include_rules(logfile, workflow_root, experiment_dir)
 # Include snake rules in the main Snakefile
 include: os.path.join(workflow_root, "chip_analysis.smk")
 for smk_file in valid_smk_files:
+    filename = os.path.basename(smk_file)
+    quant_step = {"3.quantify_salmon.smk": 3, "11.import_rna_quant.smk": 11}.get(filename)
+    if quant_step and (not salmon_plan or quant_step not in themode):
+        continue
+    if salmon_plan and (filename.startswith("3.align_") or filename == "11.count_reads.smk"):
+        continue
+    if salmon_plan and filename.startswith("1.trim_") and (
+        1 not in themode or filename != f"1.trim_{config['THETRIMTOOL']}.smk"
+    ):
+        continue
     include: smk_file
 
 ##--------------------------------------------------------------------------------------------------------------
@@ -1471,6 +1543,8 @@ for rule_num in ([step for step in themode if step > 7] if library_runtime else 
             all_outputs += expand(f"{experiment_dir}/{output_folder}/{{sample}}{output_file_type[0]}", sample = samples)
             all_outputs += expand(f"{experiment_dir}/{output_folder}/{{sample}}{output_file_type[1]}", sample = samples)
     if rule_num == 3:
+        if salmon_plan:
+            all_outputs.extend(os.path.join(salmon_root, sample) for sample in salmon_plan["samples"])
         if config['THEMAPTOOL'] == 'star':
                 all_outputs += expand(f"{experiment_dir}/{output_folder}/{{sample}}.bam", sample = samples)
                 all_outputs += expand(f"{experiment_dir}/{output_folder}/{{sample}}.extra_3.tmp", sample = samples)
@@ -1519,7 +1593,9 @@ for rule_num in ([step for step in themode if step > 7] if library_runtime else 
         all_outputs.append( f"{experiment_dir}/{output_folder}/extra_10.tmp")
         if config['THETYPE'] == "CHIP":
             all_outputs.extend([chip_region_bed, chip_region_manifest])
-    if rule_num == 11:
+    if rule_num == 11 and salmon_plan:
+        all_outputs.append(rna_import_dir)
+    elif rule_num == 11:
         all_outputs.append(f"{experiment_dir}/{output_folder}/{os.path.basename(config['EXPERIMENT_DIR'])}.raw_read_quant.table.txt")
         if config['THETYPE'] == "RNA":
             all_outputs.append(f"{experiment_dir}/{output_folder}/{os.path.basename(config['EXPERIMENT_DIR'])}.featureCounts.summary.txt")
@@ -1580,13 +1656,56 @@ if local_execution:
             local_rule.resources.get("mem_mb", 1024), config["LOCAL_BUDGET"]["job_memory_mib"]
         )
 
+def run_salmon_multiqc():
+    paths = [os.path.join(salmon_root, sample) for sample in salmon_plan["samples"]]
+    if 2 in themode:
+        qc_dir = master_config["output_folders"][1]
+        paths.extend(path for sample in salmon_units
+                     for path in glob.glob(os.path.join(qc_dir, f"{glob.escape(sample)}*.zip"))
+                     if os.path.basename(path).removesuffix(".trimmed_fastqc.zip") in
+                     {sample, f"{sample}_R1", f"{sample}_R2"})
+    paths = [path for path in paths if os.path.exists(path)]
+    if not paths:
+        return
+    version = subprocess.check_output(["multiqc", "--version"], text=True).strip()
+    log_it(logfile, version, "MULTIQC VERSION")
+    command = ["multiqc", "--outdir", "MultiQC", "--filename",
+               f"omnomnomics.run.{run_date}.multiqc_report.html", "--dirs", "--export", "--force", *paths]
+    log_it(logfile, shlex.join(command), "MULTIQC COMMAND")
+    subprocess.run(command, check=True)
+
+
+def apply_salmon_retention():
+    size = project_size_bytes() if max_project_size_bytes else 0
+    capped = bool(max_project_size_bytes and size > max_project_size_bytes)
+    log_it(logfile, f"Salmon retention policy: {retention_policy}; project size cap exceeded: {capped}.",
+           "RETENTION POLICY")
+    if 1 in themode and 3 in themode and (retention_policy != "all" or capped):
+        folder = master_config["output_folders"][0]
+        cache_flow_qc_metrics_from_folder(folder, logfile)
+        for unit in salmon_units:
+            for read in range(1, 3 if config["PAIRED"] else 2):
+                path = preparation_trimmed_input(unit, read)
+                if os.path.isfile(path) and cleanup_generated_output(path):
+                    log_it(logfile, f"Removed generated trimmed input: {path}", "RETENTION POLICY")
+    if retention_policy == "minimal" and 11 in themode:
+        for sample in salmon_plan["samples"]:
+            path = os.path.join(salmon_root, sample)
+            if os.path.isfile(os.path.join(path, "quant.json")) and cleanup_generated_output(path):
+                log_it(logfile, f"Removed sample quantification: {path}", "RETENTION POLICY")
+    if capped and project_size_bytes() > max_project_size_bytes:
+        log_it(logfile, "Project remains above the soft size cap after eligible Salmon cleanup.", "SIZE GUARD")
+
+
 onsuccess:
     if not is_worker_job:
         ##Final things:
         #---------------------------------------------------------------------------------------------------------------
         # Run multiqc to gather all stats
         #---------------------------------------------------------------------------------------------------------------
-        if not config['NO_MULTIQC']:
+        if not config['NO_MULTIQC'] and salmon_plan:
+            run_salmon_multiqc()
+        if not config['NO_MULTIQC'] and not salmon_plan:
             import csv
             import statistics
             import subprocess
@@ -2255,7 +2374,7 @@ onsuccess:
         #---------------------------------------------------------------------------------------------------------------
         # Clean up tmp files for workflow
         #---------------------------------------------------------------------------------------------------------------
-        if 3 in themode and not library_runtime:
+        if 3 in themode and not library_runtime and not salmon_plan:
             list_of_extra_files = glob.glob(f"{master_config['output_folders'][master_config['merge_rule_num']-1]}/*.extra_3.tmp")
             for file in list_of_extra_files:
                 os.remove(file)

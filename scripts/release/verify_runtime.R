@@ -8,6 +8,7 @@ packages <- switch(component,
            "GO.db", "clusterProfiler", "enrichplot", "fgsea", "sva", "decoupleR",
            "OmnipathR", "msigdbr", "ggplot2", "pheatmap", "shiny"),
   spp = "spp",
+  `rna-quant` = "tximport",
   explorer = c("shiny", "ggplot2", "pheatmap"),
   stop("Unknown R runtime component: ", component)
 )

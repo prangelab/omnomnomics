@@ -66,3 +66,13 @@ review dependency changes and repeat clean creation, artifact installation,
 regressions, and relevant workflow validation.
 
 Reference: [Mamba specification-file documentation](https://mamba.readthedocs.io/en/latest/user_guide/mamba.html#specification-files).
+
+The optional RNA quantification component is specified by
+`environment.rna-quant.yml`. Its first Linux x86-64 lock reuses the exact
+transitive R 4.5.2 closure from the main lock and adds the reviewed Salmon
+2.12.0 and tximport 1.38.2 Bioconda archive records. The existing main,
+IDR, SPP and Explorer artifacts have separate inventories. Create the
+optional component in a fresh prefix with
+`bash scripts/create_locked_environment.sh rna-quant /absolute/path/to/new/prefix`.
+A successful inventory check and the functional acceptance suite are
+required before claiming a validated Linux installation.

@@ -46,6 +46,7 @@ omnomnomics = [
   "workflow/chip_analysis.smk",
   "workflow/config/*.yaml",
   "workflow/templates/*.R.tmpl",
+  "workflow/R/rna_tximport.R",
   "workflow/R/de_shared/*.R",
   "workflow/R/shiny_app/*.R",
   "workflow/R/shiny_app/modules/*.R",

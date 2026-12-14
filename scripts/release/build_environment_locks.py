@@ -74,7 +74,10 @@ def main():
     if any(args.output.iterdir()):
         raise ValueError("Output directory must be empty")
     provenance = []
-    for component, name in NAMES.items():
+    names = dict(NAMES)
+    if (args.plans / "rna-quant.json").is_file():
+        names["rna-quant"] = "omnomnomics-rna-quant"
+    for component, name in names.items():
         plan = json.loads((args.plans / f"{component}.json").read_text())
         records = checked_records(plan)
         source = "environment.yml" if component == "main" else f"environment.{component}.yml"

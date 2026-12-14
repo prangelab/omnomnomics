@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import zipfile
+import shlex
 from pathlib import Path
 
 import yaml
@@ -215,10 +216,11 @@ def _build_de_customization_guide(
 rule call_DE:
     input:
         counts_table=(
+            rna_import_dir if salmon_plan else
             f"{experiment_dir}/{master_config['input_folders'][master_config['de_rule_num']-1]}/{os.path.basename(config['EXPERIMENT_DIR'])}.raw_read_quant.table.txt"
-            if config['THETYPE'] == "RNA"
-            else []
-        )
+            if config['THETYPE'] == "RNA" else []
+        ),
+        settings=salmon_plan["de_spec"] if salmon_plan and 12 in themode else [],
     output:
         f"{experiment_dir}/{master_config['output_folders'][master_config['de_rule_num']-1]}/{os.path.basename(config['EXPERIMENT_DIR'])}.results.zip"
     params:
@@ -255,7 +257,8 @@ rule call_DE:
             if params.thetype != "RNA":
                 raise ValueError("Step 12 is currently supported for RNA only.")
 
-            sanity_check_dir(logfile, params.inputfolder, master_config['input_file_types'][master_config['de_rule_num']-1], "step12.sanity")
+            if not salmon_plan:
+                sanity_check_dir(logfile, params.inputfolder, master_config['input_file_types'][master_config['de_rule_num']-1], "step12.sanity")
             if params.metadata_file == "NA" or not os.path.isfile(params.metadata_file):
                 raise FileNotFoundError("Derived metadata file for step 12 was not found.")
 
@@ -306,6 +309,10 @@ rule call_DE:
             for analysis_index, resolved_de_config in enumerate(resolved_de_configs, start=1):
                 io_cfg = resolved_de_config.get("io", {})
                 de_subdir = str(io_cfg.get("out_dir", "results")).strip() or "results"
+                if salmon_plan:
+                    relative = Path(de_subdir)
+                    if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] in {"qc", "quantification"}:
+                        raise ValueError("Salmon DE output must be a relative subdirectory of DE_calling outside qc and quantification.")
                 if os.path.normpath(de_subdir).lower() == "qc":
                     raise ValueError("DE output subdirectory cannot be 'qc' because that path is reserved for shared QC outputs.")
                 if de_subdir in seen_de_subdirs:
@@ -350,6 +357,8 @@ rule call_DE:
 
                 template_values = {
                     "__COUNTS_PATH__": _r_string(input.counts_table),
+                    "__TXIMPORT_INPUT__": _r_bool(bool(salmon_plan)),
+                    "__TXIMPORT_DE_SUBDIR__": _r_string(de_subdir),
                     "__METADATA_PATH__": _r_string(metadata_copy),
                     "__OUTPUT_ROOT__": _r_string(params.outputfolder),
                     "__QC_DIR__": _r_string(qc_dir),
@@ -463,7 +472,7 @@ rule call_DE:
                     logfile,
                     f"Step 12 analysis {analysis_index}/{len(resolved_de_configs)}: out_dir={de_subdir}, formula={resolved_de_config.get('design', {}).get('formula', params.resolved_formula)}"
                 )
-                de_r_command = f"Rscript {analysis_script}"
+                de_r_command = f"Rscript {shlex.quote(analysis_script)}"
                 record_step_command(master_config['de_rule_num'], f"aggregate_{analysis_index}", de_r_command)
                 shell(de_r_command)
 
@@ -477,6 +486,8 @@ rule call_DE:
                             customization_guide_script,
                             arcname=os.path.basename(customization_guide_script),
                         )
+                if salmon_plan:
+                    _add_tree_to_zip(archive, rna_import_dir, "quantification")
                 _add_tree_to_zip(archive, qc_dir, os.path.basename(qc_dir))
                 for de_dir in de_dirs:
                     _add_tree_to_zip(archive, de_dir, os.path.basename(de_dir))

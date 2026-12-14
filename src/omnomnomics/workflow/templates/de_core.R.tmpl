@@ -18,6 +18,17 @@ output_root <- __OUTPUT_ROOT__
 qc_dir <- __QC_DIR__
 de_dir <- __DE_DIR__
 genome_version <- __GENOME_VERSION__
+use_tximport <- "__TXIMPORT_INPUT__" == "TRUE"
+if (use_tximport) {
+  script_arg <- grep("^--file=", commandArgs(), value = TRUE)
+  if (length(script_arg) == 1L) {
+    output_root <- dirname(normalizePath(sub("^--file=", "", script_arg), mustWork = TRUE))
+    counts_path <- file.path(output_root, "quantification")
+    metadata_path <- file.path(output_root, "metadata_derived.tsv")
+    qc_dir <- file.path(output_root, "qc")
+    de_dir <- file.path(output_root, __TXIMPORT_DE_SUBDIR__)
+  }
+}
 
 design_formula_text <- __DESIGN_FORMULA_TEXT__
 contrast_mode <- __CONTRAST_MODE__
@@ -388,10 +399,25 @@ map_gene_symbols <- function(gene_ids, fallback_to_ids = TRUE) {
   symbols
 }
 
-counts_df <- utils::read.delim(counts_path, check.names = FALSE, stringsAsFactors = FALSE)
+if (use_tximport) {
+  txi <- readRDS(file.path(counts_path, "tximport.rds"))
+  if (!identical(txi$countsFromAbundance, "no") ||
+      !identical(dimnames(txi$counts), dimnames(txi$length)) ||
+      any(!is.finite(txi$length)) || any(txi$length <= 0)) {
+    stop("Invalid tximport bundle: expected estimated counts and positive effective gene lengths.")
+  }
+  count_matrix <- txi$counts
+  sample_columns <- colnames(count_matrix)
+} else {
+  counts_df <- utils::read.delim(counts_path, check.names = FALSE, stringsAsFactors = FALSE)
+  sample_columns <- colnames(counts_df)[-1]
+  count_matrix <- as.matrix(counts_df[, sample_columns, drop = FALSE])
+  rownames(count_matrix) <- counts_df[[1]]
+  mode(count_matrix) <- "numeric"
+}
 metadata_df <- utils::read.delim(metadata_path, check.names = FALSE, stringsAsFactors = FALSE)
 
-if (ncol(counts_df) < 2) {
+if (ncol(count_matrix) < 1L || nrow(count_matrix) < 1L) {
   stop("Count table must contain a gene-id column and at least one sample column.")
 }
 
@@ -399,7 +425,6 @@ if (!("sample_id" %in% colnames(metadata_df))) {
   stop("Derived metadata must contain sample_id.")
 }
 
-sample_columns <- colnames(counts_df)[-1]
 if (all(sample_columns %in% metadata_df$sample_id)) {
   match_key <- "sample_id"
 } else if ("filename_key" %in% colnames(metadata_df) && all(sample_columns %in% metadata_df$filename_key)) {
@@ -413,12 +438,13 @@ if (any(is.na(metadata_df[[match_key]]))) {
   stop("Metadata matching produced missing rows.")
 }
 
-count_matrix <- as.matrix(counts_df[, sample_columns, drop = FALSE])
-rownames(count_matrix) <- counts_df[[1]]
-mode(count_matrix) <- "numeric"
 raw_count_matrix <- count_matrix
-non_integer <- abs(count_matrix - round(count_matrix)) > 1e-8
-if (any(non_integer, na.rm = TRUE)) {
+if (use_tximport) {
+  if (any(!is.finite(count_matrix)) || any(count_matrix < 0)) {
+    stop("Invalid estimated counts in the tximport bundle.")
+  }
+  count_matrix <- round(count_matrix)
+} else if (any(abs(count_matrix - round(count_matrix)) > 1e-8, na.rm = TRUE)) {
   stop("Count table contains non-integer values. DESeq2 requires raw integer counts.")
 }
 storage.mode(count_matrix) <- "integer"
@@ -484,11 +510,12 @@ if (isTRUE(latent_enabled)) {
   }
 }
 message(latent_message)
-dds <- DESeq2::DESeqDataSetFromMatrix(
-  countData = count_matrix,
-  colData = col_data,
-  design = design_formula
-)
+dds <- if (use_tximport) {
+  model <- DESeq2::DESeqDataSetFromTximport(txi, colData = col_data, design = design_formula)
+  model[rownames(count_matrix), ]
+} else {
+  DESeq2::DESeqDataSetFromMatrix(countData = count_matrix, colData = col_data, design = design_formula)
+}
 dds <- DESeq2::DESeq(dds, fitType = deseq_fit_type, sfType = deseq_sf_type, parallel = deseq_parallel)
 vst_nsub <- 1000L
 vst_eligible_genes <- sum(rowMeans(DESeq2::counts(dds, normalized = TRUE)) > 5)
@@ -1167,17 +1194,31 @@ utils::write.table(
   row.names = FALSE
 )
 
+if (use_tximport) {
+  factors <- DESeq2::normalizationFactors(dds)
+  utils::write.table(
+    data.frame(gene_id = rownames(factors), factors, check.names = FALSE),
+    file = file.path(qc_dir, "normalization_factors.tsv"),
+    sep = "\t", quote = FALSE, row.names = FALSE
+  )
+}
 sample_qc <- data.frame(
   sample = sample_columns,
   library_size_raw = as.numeric(colSums(raw_count_matrix, na.rm = TRUE)),
   genes_detected_raw = as.numeric(colSums(raw_count_matrix > 0, na.rm = TRUE)),
   library_size_filtered = as.numeric(colSums(count_matrix, na.rm = TRUE)),
   genes_detected_filtered = as.numeric(colSums(count_matrix > 0, na.rm = TRUE)),
-  size_factor = as.numeric(DESeq2::sizeFactors(dds)[sample_columns]),
+  size_factor = if (use_tximport) rep(NA_real_, length(sample_columns)) else
+    as.numeric(DESeq2::sizeFactors(dds)[sample_columns]),
   stringsAsFactors = FALSE
 )
 
-fc_summary_path <- resolve_featurecounts_summary_path(counts_path)
+if (use_tximport) {
+  salmon_qc <- utils::read.delim(file.path(counts_path, "salmon_sample_qc.tsv"), check.names = FALSE)
+  sample_qc <- cbind(sample_qc, salmon_qc[match(sample_columns, salmon_qc$sample_id), -1, drop = FALSE])
+  sample_qc$normalization_method <- "tximport effective gene length"
+}
+fc_summary_path <- if (use_tximport) NA_character_ else resolve_featurecounts_summary_path(counts_path)
 if (!is.na(fc_summary_path) && file.exists(fc_summary_path)) {
   message("Using featureCounts summary for sample QC: ", fc_summary_path)
   fc_summary <- tryCatch(
@@ -1204,7 +1245,7 @@ if (!is.na(fc_summary_path) && file.exists(fc_summary_path)) {
     sample_qc$featurecounts_assigned_pct <- NA_real_
   }
 } else {
-  message("No featureCounts summary file detected for sample QC. Assignment metrics will be NA.")
+  if (!use_tximport) message("No featureCounts summary file detected for sample QC. Assignment metrics will be NA.")
   sample_qc$featurecounts_total <- NA_real_
   sample_qc$featurecounts_assigned <- NA_real_
   sample_qc$featurecounts_assigned_pct <- NA_real_
