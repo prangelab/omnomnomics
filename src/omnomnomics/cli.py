@@ -2064,7 +2064,8 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
                                     for sample in salmon_plan["samples"]
                                     if not (specs_root / f"samples/{sample}.json").exists())
     source_protection_file, protected_sources = capture_source_protection(
-        experiment_dir, config, additional_sources=(INPUT, metadata, chip_regions_bed, *original_sources), generated_paths=known_generated,
+        experiment_dir, config, additional_sources=(INPUT, metadata, chip_regions_bed, *original_sources),
+        generated_paths=known_generated, persist=not (salmon_plan and dry_run),
     )
     if salmon_plan and 3 in mode_steps:
         for sample in salmon_plan["samples"]:

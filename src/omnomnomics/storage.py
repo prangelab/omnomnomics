@@ -70,7 +70,7 @@ def discover_source_files(experiment_dir, config):
     return sources
 
 
-def capture_source_protection(experiment_dir, config, additional_sources=(), generated_paths=()):
+def capture_source_protection(experiment_dir, config, additional_sources=(), generated_paths=(), *, persist=True):
     """Persist source identities before any outputs can be removed.
 
     Existing protections are never downgraded by a later run. Records use project
@@ -112,7 +112,7 @@ def capture_source_protection(experiment_dir, config, additional_sources=(), gen
 
         data = {"version": 1, "sources": [records[name] for name in sorted(records)]}
         content = json.dumps(data, indent=2, sort_keys=True) + "\n"
-        if not manifest.exists() or manifest.read_text() != content:
+        if persist and (not manifest.exists() or manifest.read_text() != content):
             fd, temporary_path = tempfile.mkstemp(prefix=".source_protection.", dir=manifest.parent)
             try:
                 with os.fdopen(fd, "w") as handle:

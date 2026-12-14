@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 
 from omnomnomics import rna_quant
+from omnomnomics.cli import DEFAULT_WORKFLOW_CONFIG, load_and_validate_yaml
 from omnomnomics.genomes import parse_gtf_attributes
+from omnomnomics.storage import capture_source_protection
 from omnomnomics.metadata import MetadataError
 
 
@@ -21,6 +23,13 @@ class RNAQuantificationTests(unittest.TestCase):
         path = self.fastq / f"{stem}.fastq.gz"
         path.write_bytes(gzip.compress(b"@test\nACGT\n+\nIIII\n"))
         return str(path)
+
+    def test_source_discovery_without_persisting_dry_run_inputs(self):
+        config = load_and_validate_yaml(DEFAULT_WORKFLOW_CONFIG, "## Omnomnomics pipeline config ##")
+        path = self.fastq_file("lane")
+        manifest, protected = capture_source_protection(self.root, config, persist=False)
+        self.assertIn(str(Path(path).resolve()), protected)
+        self.assertFalse(Path(manifest).exists())
 
     def test_orders_lanes_and_preserves_sample_identity(self):
         r2_second = self.fastq_file("technical_a_L002_R2_001")
