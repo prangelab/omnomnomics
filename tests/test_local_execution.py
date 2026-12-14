@@ -158,6 +158,54 @@ class ExecutionSelectionTests(unittest.TestCase):
             self.assertEqual(local.enter_scope(budget, ["rna"]), 0)
         self.assertEqual(launch.call_count, 2)
 
+    def test_scope_launcher_reports_killed_controller_before_stopping_scope(self):
+        budget = local.LocalBudget(2, 8192, 1, "strict", {})
+        with tempfile.TemporaryDirectory() as temporary:
+            run_log = Path(temporary) / "run.log"
+            run_log.touch()
+            real_run_process = local.run_process
+            child = (
+                "import os, signal, sys; from pathlib import Path; "
+                "state = Path(os.environ['OMNOMNOMICS_LOCAL_SCOPE_STATE']); "
+                "state.write_text('verified'); state.with_name('run-log').write_text(sys.argv[1]); "
+                "os.kill(os.getpid(), signal.SIGKILL)"
+            )
+
+            def run_scope(_command, *, env):
+                return real_run_process([sys.executable, "-c", child, str(run_log)], env=env)
+
+            result = subprocess.CompletedProcess([], 0, stdout="oom-kill\n")
+            with patch.object(local, "run_process", side_effect=run_scope), \
+                 patch.object(local.subprocess, "run", return_value=result) as systemctl, \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr:
+                code, status = local.launch_scope("systemd-run", "systemctl", budget, ["rna"], [])
+            self.assertEqual((code, status), (137, "verified"))
+            show, stop = [call.args[0] for call in systemctl.call_args_list]
+            self.assertEqual(show[2:-1], ["show", "--property=Result", "--value"])
+            self.assertEqual(stop, ["systemctl", "--user", "stop", show[-1]])
+            self.assertIn(f"{show[-1]} exited with code 137", run_log.read_text())
+            self.assertIn("systemd scope result: oom-kill", run_log.read_text())
+            self.assertEqual(stderr.getvalue(), run_log.read_text())
+
+    def test_scoped_workflow_registers_and_records_normal_exit(self):
+        budget = local.LocalBudget(2, 8192, 1, "strict", {})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root / "scope-state"
+            state.write_text("verified")
+            run_log = root / "run_logs/run.log"
+            run_log.parent.mkdir()
+            env = {local.SCOPE_ENV: "test.scope", local.SCOPE_STATE_ENV: str(state), "TMPDIR": str(root)}
+            with patch.dict(os.environ, env), patch.object(local.os, "sched_getaffinity", create=True, return_value={0, 1}), \
+                 patch.object(cli, "oom_kills", return_value=0), patch.object(cli, "scope_swap_policy", return_value="test"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                result = cli.run_local_workflow([sys.executable, "-c", "pass"], str(root), "test", run_log, budget, None)
+            self.assertEqual(result, 0)
+            self.assertEqual(state.read_text(), "finished")
+            self.assertEqual(state.with_name("run-log").read_text(), str(run_log.resolve()))
+            self.assertIn("Local memory scope: test.scope", run_log.read_text())
+            self.assertIn("Local dry-run completed (exit code 0).", run_log.read_text())
+
     def test_missing_systemd_requires_explicit_strict_to_fail(self):
         with patch.object(local.shutil, "which", return_value=None), contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(local.enter_scope(local.LocalBudget(2, 8192, 1, "auto", {}), ["rna"]))
@@ -280,6 +328,36 @@ class LocalWorkflowTests(LibraryFixture):
                 self.assertFalse((self.project / "slurm_logs").exists())
                 self.assertIn("Nothing to be done", self.invoke_assay(assay, "6", "--dry-run"))
                 self.assertNotIn(".dry-run.", cli.find_latest_run_log(self.project).name)
+
+    @unittest.skipUnless(shutil.which("bedtools"), "Requires bedtools for peak QC")
+    def test_selective_peak_qc_indexes_filtered_bams_before_frip(self):
+        annotation = self.assembly / "test/annotation"
+        annotation.mkdir()
+        (annotation / "genes.gtf").write_text(
+            'chr1\tfixture\tgene\t101\t300\t.\t+\t.\tgene_id "g1"; gene_name "G1";\n'
+        )
+        for assay, suffix in (("atac", ".sorted.dups_marked.filtered.bam"), ("chip", ".filtered.bam")):
+            with self.subTest(assay=assay):
+                self.project = self.root / assay
+                self.project.mkdir()
+                source = self.bam(f"sample{suffix}", folder="filtered_BAM")
+                original_bam = source.read_bytes()
+                index = Path(f"{source}.bai")
+                self.assertFalse(index.exists())
+                peak_dir = self.project / "peak_calling"
+                peak_dir.mkdir()
+                for name in ("all_groups.merged_peaks.bed", "A.MACS3.optimized.bed"):
+                    (peak_dir / name).write_text("chr1\t100\t270\n")
+                metadata = self.project / "metadata.tsv"
+                metadata.write_text("filename\tlibrary\tcondition\trole\nsample\tsample\tA\tchip\n")
+                self.invoke_assay(
+                    assay, "11", "-m", str(metadata), "--sample-name", "library", "--sample-type", "condition",
+                    "--spp-gate", "none", "--rerun-selected-steps", memory="12GiB",
+                )
+                self.assertTrue(index.is_file())
+                self.assertEqual(source.read_bytes(), original_bam)
+                metrics = peak_dir / "peak_qc" / f"{assay}.peak_qc_metrics.tsv"
+                self.assertIn("A.MACS3.optimized", metrics.read_text())
 
     def test_rna_dry_run_groups_illumina_mates_by_sample_and_lane(self):
         for sample in ("HBR", "UHR"):

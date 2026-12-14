@@ -24,9 +24,10 @@ class LibraryRuntime:
         return self.library(sample)["role"]
 
     def pattern(self, step, paired=None):
-        samples = sorted(self.work.get(str(step), {}))
         if step == 6:
-            samples = [sample for sample in samples if not self.library(sample).get("protected_index")]
+            samples = sorted(sample for sample, library in self.libraries.items() if not library.get("protected_index"))
+        else:
+            samples = sorted(self.work.get(str(step), {}))
         if paired is not None:
             samples = [sample for sample in samples if self.paired(sample) == paired]
         return "|".join(re.escape(sample) for sample in samples) or r"$.^"

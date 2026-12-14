@@ -45,16 +45,12 @@ def peak_qc_input(_wildcards):
         blacklist = peak_qc_blacklist()
         if blacklist:
             input_files.append(blacklist)
-    if config["THETYPE"] == "ATAC":
-        input_files.extend(
-            f"{experiment_dir}/{master_config['input_folders'][master_config['peakqc_rule_num'] - 1][0]}/{sample}.sorted.dups_marked.filtered.bam"
-            for sample in samples2
-        )
-    elif config["THETYPE"] == "CHIP":
-        input_files.extend(
-            f"{experiment_dir}/{master_config['input_folders'][master_config['peakqc_rule_num'] - 1][0]}/{sample}.filtered.bam"
-            for sample in samples2
-        )
+    if config["THETYPE"] in {"ATAC", "CHIP"}:
+        bam_folder = master_config['input_folders'][master_config['peakqc_rule_num'] - 1][0]
+        bam_suffix = ".filtered.bam" if config["THETYPE"] == "CHIP" else ".sorted.dups_marked.filtered.bam"
+        for sample in samples2:
+            bam = f"{experiment_dir}/{bam_folder}/{sample}{bam_suffix}"
+            input_files.extend((bam, f"{bam}.bai"))
     return input_files
 
 
