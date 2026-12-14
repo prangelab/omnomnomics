@@ -1,4 +1,5 @@
 import gzip
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -73,6 +74,21 @@ class RNAQuantificationTests(unittest.TestCase):
             out.write(prefix + attrs.replace('"gene"', '"other"') + "\n")
         with self.assertRaisesRegex(ValueError, "Ambiguous annotation"):
             rna_quant.gtf_transcripts(annotation, parse_gtf_attributes)
+
+    @unittest.skipUnless(importlib.util.find_spec("pysam"), "requires pysam for FASTA validation")
+    def test_provider_transcripts_match_spliced_reference_sequence(self):
+        import pysam
+
+        fasta = self.root / "genome.fa"
+        fasta.write_text(">chr1\nAACAATTCCGAAA\n")
+        pysam.faidx(str(fasta))
+        provider = self.root / "transcripts.fa"
+        provider.write_text(">tx\nTTCGTT\n")
+        records = {"tx": ("gene", "chr1", "-", {(0, 3), (9, 12)})}
+        self.assertEqual(list(rna_quant.transcript_records(fasta, records, provider)), [("tx", "TTCGTT")])
+        provider.write_text(">tx\nTTCTTT\n")
+        with self.assertRaisesRegex(ValueError, "disagrees with"):
+            list(rna_quant.transcript_records(fasta, records, provider))
 
     def test_checks_native_output_and_detects_modified_quantification(self):
         quant = self.root / "sample"

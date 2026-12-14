@@ -209,20 +209,31 @@ def fasta_records(path):
             yield name, "".join(sequence).upper()
 
 
-def spliced_records(fasta, transcripts):
+def splice_transcript(reference, tx, record):
+    _, chrom, strand, exons = record
+    ordered = sorted(exons)
+    if any(previous[1] > current[0] for previous, current in zip(ordered, ordered[1:])):
+        raise ValueError(f"Overlapping exons for {tx}.")
+    if chrom not in reference.references or ordered[-1][1] > reference.get_reference_length(chrom):
+        raise ValueError(f"Transcript {tx} extends beyond the reference contig {chrom}.")
+    sequence = "".join(reference.fetch(chrom, start, end) for start, end in ordered).upper()
+    if strand == "-":
+        sequence = sequence.translate(str.maketrans("ACGTRYMKBDHVSWN", "TGCAYRKMVHDBSWN"))[::-1]
+    return sequence
+
+
+def transcript_records(fasta, transcripts, provider_fasta=None):
     import pysam
 
     with pysam.FastaFile(str(fasta)) as reference:
-        for tx, (_, chrom, strand, exons) in sorted(transcripts.items()):
-            ordered = sorted(exons)
-            if any(previous[1] > current[0] for previous, current in zip(ordered, ordered[1:])):
-                raise ValueError(f"Overlapping exons for {tx}.")
-            if chrom not in reference.references or ordered[-1][1] > reference.get_reference_length(chrom):
-                raise ValueError(f"Transcript {tx} extends beyond the reference contig {chrom}.")
-            sequence = "".join(reference.fetch(chrom, start, end) for start, end in ordered).upper()
-            if strand == "-":
-                sequence = sequence.translate(str.maketrans("ACGTRYMKBDHVSWN", "TGCAYRKMVHDBSWN"))[::-1]
-            yield tx, sequence
+        if provider_fasta:
+            for tx, sequence in fasta_records(provider_fasta):
+                if tx not in transcripts or sequence != splice_transcript(reference, tx, transcripts[tx]):
+                    raise ValueError(f"External transcript {tx} disagrees with the installed FASTA/GTF.")
+                yield tx, sequence
+        else:
+            for tx, record in sorted(transcripts.items()):
+                yield tx, splice_transcript(reference, tx, record)
 
 
 def identity(value):
@@ -244,6 +255,7 @@ def build_reference(assembly, prefix, parse_attributes, *, provider_fasta=None, 
         "annotation_release": release,
         "provider_fasta_sha256": sha256(provider_fasta) if provider_fasta else None,
         "schema": 1,
+        "transcript_extraction": "gtf-exons-v1",
     }
     genomepy_notes = assembly / "notes/genomepy.README.txt"
     if genomepy_notes.is_file():
@@ -262,7 +274,7 @@ def build_reference(assembly, prefix, parse_attributes, *, provider_fasta=None, 
         if dest.exists():
             return resolve_reference(assembly, dest / REFERENCE_MANIFEST, verify_index=True)[0]
         if not ref.exists():
-            records = fasta_records(provider_fasta) if provider_fasta else spliced_records(fasta, transcripts)
+            records = transcript_records(fasta, transcripts, provider_fasta)
             with tempfile.TemporaryDirectory(prefix=".ref-", dir=refs) as temp:
                 staged = Path(temp) / "reference"
                 staged.mkdir()
