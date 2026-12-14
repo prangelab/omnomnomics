@@ -160,29 +160,50 @@ Leg vóór een installatie de overeengekomen dependencies vast in het projectman
 
 **Vergelijking met de beproefde alignmentroute.** Gebruik op dezelfde fixture dezelfde FASTQ's, trimmer, annotatie, metadata, filters en contrasten. Controleer dat beide routes dezelfde vier biologische monsters en contrastrichting opleveren en biologisch verklaarbare verschillen rapporteren. Verwacht verschillen bij ambigue reads, isoformwissels en de huidige ongestrande featureCounts-aanroep. Gebruik voor harde numerieke juistheid de directe referentie van dezelfde methode. Gebruik de alignmentroute als vergelijking op projectniveau.
 
-## 9. Latere Beast-eindtest door Koen
+## 9. Gedeelde acceptatie op Beast en in DE Explorer
 
-Onderstaand Bash-blok specificeert de beoogde handoff. De component `rna-quant`, de nieuwe genomehelper en de fixture- en verificatiehulpen zijn **te bouwen deliverables**. Bij overdracht levert de implementatiechat de werkelijk geteste commit-SHA, artifactchecksums en gecontroleerde commando's voor precies die versie. Uitgangspunt is een door Koen geverifieerde Linux-checkout op die commit, met Micromamba beschikbaar en voldoende vrije projectruimte. Alleen Koen bedient Beast.
+Koen voert de native Linux-test uit. De Salmon-testbranch bevat de gevalideerde
+lokale executor van `main` op `e2b6f374baa8a317bb843ab9a0bf9a6233e5c279`.
+De eerdere RNA-, ATAC- en ChIP-runs blijven bewijs voor die executor. Voor
+Salmon volstaan twee verse projecten met dezelfde kleine paired-end fixture.
+De run genereert meteen de twee resultaatbestanden voor de Mac-acceptatie.
+[Beast-validatie van de lokale executor](local-execution/BEAST_VALIDATION.md)
 
-De fixturehelper maakt in een nieuwe werkdirectory twee gescheiden projecten met dezelfde reads, een kleine assembly met een bijbehorende HISAT2-index, transcript-FASTA, metadata, offline DE-config en een siteconfig met het nieuwe helperprefix. De optionele component wordt apart geïnstalleerd, buiten de workflow.
+### Installatie en workflow op Beast
+
+Voer dit Bash-blok uit vanuit de root van een aparte checkout op de
+meegeleverde Salmon-testcommit. Gebruik een werkvolume met ruimte voor de
+installatie en fixture. De nieuwe prefixen houden de eerder gevalideerde
+installatie beschikbaar. De hoofdlock en optionele lock gebruiken dezelfde
+R 4.5.2-basis. Het installatiehulpscript gebruikt Python 3 uit de
+hoofdomgeving om de optionele pakketrecords te controleren.
 
 ```bash
 set -euo pipefail
 
+MAIN_BASE=e2b6f374baa8a317bb843ab9a0bf9a6233e5c279
+git merge-base --is-ancestor "$MAIN_BASE" HEAD
+git log -1 --format='Salmon testcommit %H'
+MICROMAMBA_EXE="$(command -v micromamba)"
+export MICROMAMBA_EXE
+
 TESTROOT="$(mktemp -d "$PWD/rna-quant-acceptance.XXXXXXXX")"
+printf 'Testmap: %s\n' "$TESTROOT"
+
 bash scripts/create_locked_environment.sh main "$TESTROOT/env-main"
-bash scripts/create_locked_environment.sh rna-quant "$TESTROOT/env-quant"
-micromamba run -p "$TESTROOT/env-main" \
+"$MICROMAMBA_EXE" run -p "$TESTROOT/env-main" \
+  bash scripts/create_locked_environment.sh rna-quant "$TESTROOT/env-quant"
+"$MICROMAMBA_EXE" run -p "$TESTROOT/env-main" \
   python -m pip install --no-deps --no-build-isolation --no-index .
 
 run_omnom() {
-  micromamba run -p "$TESTROOT/env-main" omnomnomics "$@"
+  "$MICROMAMBA_EXE" run -p "$TESTROOT/env-main" omnomnomics "$@"
 }
 
 FIX="$TESTROOT/test"
-micromamba run -p "$TESTROOT/env-main" \
+"$MICROMAMBA_EXE" run -p "$TESTROOT/env-main" \
   python scripts/validation/rna_quant_fixture.py prepare \
-  --root "$FIX" --quant-prefix "$TESTROOT/env-quant" --seed 1337
+  --root "$FIX" --quant-prefix "$TESTROOT/env-quant" --seed 1337 --layout PE
 
 run_omnom genomes quant-index --site-config "$FIX/site.yaml" \
   --assembly toyRNA --quantifier salmon --transcripts "$FIX/transcripts.fa" \
@@ -194,19 +215,59 @@ common=(--site-config "$FIX/site.yaml" -g toyRNA -m "$FIX/metadata.tsv"
         --local-max-parallel-jobs 1 --local-limits auto)
 
 run_omnom rna -i "$FIX/salmon" "${common[@]}" \
-  -M salmon -j auto --dry-run
+  -M salmon -j auto --dry-run 2>&1 | tee "$TESTROOT/salmon-plan.log"
 run_omnom rna -i "$FIX/salmon" "${common[@]}" \
-  -M salmon -j auto --retention-policy pruned
+  -M salmon -j auto --retention-policy pruned 2>&1 | tee "$TESTROOT/salmon-run.log"
 run_omnom rna -i "$FIX/alignment" "${common[@]}" \
-  -M hisat2 -j 1-7,11-12 --retention-policy pruned
+  -M hisat2 -j 1-7,11-12 --retention-policy pruned 2>&1 | tee "$TESTROOT/alignment-run.log"
 run_omnom rna -i "$FIX/salmon" "${common[@]}" \
-  -M salmon -j 12 --rerun-selected-steps
+  -M salmon -j 12 --rerun-selected-steps 2>&1 | tee "$TESTROOT/salmon-de-only.log"
 
-micromamba run -p "$TESTROOT/env-main" \
-  python scripts/validation/rna_quant_acceptance.py verify --root "$FIX"
+HANDOFF="$TESTROOT/explorer-handoff"
+mkdir "$HANDOFF"
+"$MICROMAMBA_EXE" run -p "$TESTROOT/env-main" \
+  python scripts/validation/rna_quant_acceptance.py verify --root "$FIX" \
+  > "$HANDOFF/acceptance.json"
+
+cp "$FIX/salmon/DE_calling/salmon.results.zip" "$HANDOFF/"
+cp "$FIX/alignment/DE_calling/alignment.results.zip" "$HANDOFF/"
+git rev-parse HEAD > "$HANDOFF/pipeline-commit.txt"
+(
+  cd "$HANDOFF"
+  sha256sum salmon.results.zip alignment.results.zip acceptance.json pipeline-commit.txt > SHA256SUMS
+)
+cat "$HANDOFF/acceptance.json"
+printf 'Explorer-overdracht: %s\n' "$HANDOFF"
 ```
 
-De verifier controleert plan, vier biologische kolommen, index- en bronchecksums, RDS en matrices, directe DESeq2-referentie, Explorer-discovery, beschermde invoer en de werkelijk actieve geheugenhandhaving. Voor de laatste opdracht met `-j 12` toont hij vanuit de rungebonden workerlogs aan dat DE opnieuw liep en geen quantjob startte. Een bestaande ZIP is onvoldoende bewijs voor die herstart.
+De verifier controleert plan, vier biologische kolommen, index- en
+bronchecksums, de directe vergelijking met tximport en DESeq2,
+Explorer-discovery en de werkelijk actieve geheugenhandhaving. Voor de
+geforceerde stap 12 controleert hij de rungebonden workerlogs op een uitgevoerde
+DE-job en afwezigheid van quant- of importjobs. Bewaar bij een fout de
+controllerlogs en exitstatus. Deel de overdrachtsmap zodra de verifier PASS
+meldt. De twee projecten op Beast blijven bewaard voor diagnose.
+
+### Acceptatie in DE Explorer op de Mac
+
+Neem `explorer-handoff/` over en controleer de hashes met
+`shasum -a 256 -c SHA256SUMS`. Pak elk ZIP apart uit onder
+`Salmon/DE_calling/` en `Alignment/DE_calling/`. Open beide uitgepakte
+projecten met de afgesproken macOS Explorer-build. Leg de appversie en
+pipelinecommit vast.
+
+- Controleer de vier biologische monsters, het contrast
+  `treated_vs_control` en de richting in de legenda. Vergelijk bij ieder
+  project de getoonde tabelwaarden met zijn eigen DESeq2-TSV, waaronder
+  `gene000`, dat in beide routes een positief effect hoort te hebben.
+- Controleer voor beide projecten PCA, heatmap en volcano, plus een TSV- en
+  PDF-export via het native opslagvenster. Vergelijk ook de geëxporteerde
+  TSV met de brontabel van dezelfde route. Enrichment staat uit in deze
+  fixture en geeft een lege toestand. Open de projecten achtereenvolgens
+  in één sessie en controleer welke metadata en resultaten geladen worden.
+- De werkelijke index, FASTQ's en BAM's blijven bij de pipeline. De
+  app leest voltooide resultaten. De statistische vergelijking gebeurt op
+  Beast en de Mac-test controleert de weergave en export van die resultaten.
 
 ## 10. Vervolgvragen na de functionele oplevering
 
