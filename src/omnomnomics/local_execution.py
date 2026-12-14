@@ -306,14 +306,39 @@ def launch_scope(runner, controller, budget, argv, swap_options):
         env = dict(os.environ, **{SCOPE_ENV: unit, SCOPE_STATE_ENV: str(state)})
         try:
             code = run_process(command, env=env)
+            status = state.read_text() if state.exists() else ""
+            if status == "verified":
+                code = report_unfinished_scope(controller, unit, state.with_name("run-log"), code)
         finally:
             # Stop any descendants remaining in the scope after the controller exits.
             try:
                 subprocess.run([controller, "--user", "stop", unit], capture_output=True, timeout=15, check=False)
             except subprocess.TimeoutExpired as exc:
                 raise ExecutionError(f"Timed out while stopping the local scope {unit}.") from exc
-        status = state.read_text() if state.exists() else ""
     return code, status
+
+
+def report_unfinished_scope(controller, unit, run_log_pointer, code):
+    has_run_log = run_log_pointer.is_file()
+    if not has_run_log and code < 128:
+        return code
+
+    message = f"Local memory scope {unit} exited with code {code} before the workflow recorded its end status."
+    try:
+        result = subprocess.run([controller, "--user", "show", "--property=Result", "--value", unit],
+                                capture_output=True, text=True, timeout=3, check=False)
+        if result.returncode == 0 and result.stdout.strip() not in ("", "success"):
+            message += f" systemd scope result: {result.stdout.strip()}."
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    print(message, file=sys.stderr, flush=True)
+    if has_run_log:
+        try:
+            with Path(run_log_pointer.read_text()).open("a") as log:
+                log.write(f"{message}\n")
+        except OSError as exc:
+            print(f"Cannot append the scope exit status to the run log: {exc}", file=sys.stderr, flush=True)
+    return code or 1
 
 
 def oom_kills():

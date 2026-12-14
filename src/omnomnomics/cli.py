@@ -42,7 +42,7 @@ from omnomnomics.chip_analysis import read_regions
 from omnomnomics.library_manifest import reference_lengths
 from omnomnomics.library_manifest import build_library_manifest, load_manifest, save_library_manifest, validate_protected_targets, write_stable_text
 from omnomnomics.local_execution import (
-    SCOPE_ENV, ExecutionError, enter_scope, limit_cpu_affinity, oom_kills, project_lock, project_locked,
+    SCOPE_ENV, SCOPE_STATE_ENV, ExecutionError, enter_scope, limit_cpu_affinity, oom_kills, project_lock, project_locked,
     run_process, scope_swap_policy, select_execution,
 )
 from omnomnomics.local_memory import MemoryWatch, MIB
@@ -2535,6 +2535,9 @@ def slurm_snakemake_args(config, workflow_root):
 def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare):
     controller_path = Path(experiment_dir) / "run_logs" / f"controller.{run_date}.out"
     env = os.environ.copy()
+    scope_state = Path(env[SCOPE_STATE_ENV]) if budget.limits == "strict" else None
+    if scope_state is not None:
+        write_stable_text(scope_state.with_name("run-log"), str(Path(log_file).resolve()))
     for key in ("SNAKEMAKE_PROFILE", "SLURM_JOB_ID", "SLURM_JOBID", "GOMP_CPU_AFFINITY", "KMP_AFFINITY", "OMP_PLACES"):
         env.pop(key, None)
     tmpdir = Path(env.get("TMPDIR") or "/tmp").resolve()
@@ -2553,6 +2556,8 @@ def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare)
     print(f"Controller log: {controller_path}", flush=True)
     with open(log_file, "a") as log:
         log.write(f"{budget_summary}\nController log: {controller_path}\n")
+        if scope_state is not None:
+            log.write(f"Local memory scope: {env[SCOPE_ENV]}\n")
     memory_messages = []
     with tempfile.TemporaryDirectory(prefix="omnomnomics-", dir=tmpdir) as scratch, controller_path.open("w") as controller:
         env["TMPDIR"] = scratch
@@ -2585,6 +2590,8 @@ def run_local_workflow(cmd, experiment_dir, run_date, log_file, budget, prepare)
         for message in memory_messages:
             log.write(f"{message}\n")
         log.write(f"Local {action} {status} (exit code {code}).\n")
+    if scope_state is not None:
+        write_stable_text(scope_state, "finished")
     return code
 
 
