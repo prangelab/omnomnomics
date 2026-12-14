@@ -281,6 +281,36 @@ class LocalWorkflowTests(LibraryFixture):
                 self.assertIn("Nothing to be done", self.invoke_assay(assay, "6", "--dry-run"))
                 self.assertNotIn(".dry-run.", cli.find_latest_run_log(self.project).name)
 
+    @unittest.skipUnless(shutil.which("bedtools"), "Requires bedtools for peak QC")
+    def test_selective_peak_qc_indexes_filtered_bams_before_frip(self):
+        annotation = self.assembly / "test/annotation"
+        annotation.mkdir()
+        (annotation / "genes.gtf").write_text(
+            'chr1\tfixture\tgene\t101\t300\t.\t+\t.\tgene_id "g1"; gene_name "G1";\n'
+        )
+        for assay, suffix in (("atac", ".sorted.dups_marked.filtered.bam"), ("chip", ".filtered.bam")):
+            with self.subTest(assay=assay):
+                self.project = self.root / assay
+                self.project.mkdir()
+                source = self.bam(f"sample{suffix}", folder="filtered_BAM")
+                original_bam = source.read_bytes()
+                index = Path(f"{source}.bai")
+                self.assertFalse(index.exists())
+                peak_dir = self.project / "peak_calling"
+                peak_dir.mkdir()
+                for name in ("all_groups.merged_peaks.bed", "A.MACS3.optimized.bed"):
+                    (peak_dir / name).write_text("chr1\t100\t270\n")
+                metadata = self.project / "metadata.tsv"
+                metadata.write_text("filename\tlibrary\tcondition\trole\nsample\tsample\tA\tchip\n")
+                self.invoke_assay(
+                    assay, "11", "-m", str(metadata), "--sample-name", "library", "--sample-type", "condition",
+                    "--spp-gate", "none", "--rerun-selected-steps", memory="12GiB",
+                )
+                self.assertTrue(index.is_file())
+                self.assertEqual(source.read_bytes(), original_bam)
+                metrics = peak_dir / "peak_qc" / f"{assay}.peak_qc_metrics.tsv"
+                self.assertIn("A.MACS3.optimized", metrics.read_text())
+
     def test_rna_dry_run_groups_illumina_mates_by_sample_and_lane(self):
         for sample in ("HBR", "UHR"):
             for mate in (1, 2):

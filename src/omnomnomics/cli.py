@@ -2367,6 +2367,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
             ],
             "count_reads": ["chip_fragments", "chip_testing_regions", "chip_count_selection_manifest"],
             "create_wiggles": ["chip_fragments", "chip_input_track"],
+            "peak_qc": ["index_bam"],
             "call_DE_chrom": ["chip_testing_metadata"],
         }
         cmd.append("--forcerun")
