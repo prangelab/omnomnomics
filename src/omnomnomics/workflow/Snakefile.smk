@@ -1487,15 +1487,17 @@ salmon_rule_steps = {
 if salmon_plan and 3 in themode:
     # Each worker holds an index and mapping state.
     index_mib = (salmon_plan["index_bytes"] + (1 << 20) - 1) >> 20
-    Memory_Per_Rule["3"] = max(Memory_Per_Rule["3"], 2048 + 2 * index_mib)
-    if not local_execution and Memory_Per_Rule["3"] > master_config["min_slice_mem"]:
+    estimated_mib = 2048 + 2 * index_mib
+    if local_execution:
+        Memory_Per_Rule["3"] = max(Memory_Per_Rule["3"], estimated_mib)
+    else:
         mem_per_core = master_config["max_mem_per_core_mb"]
-        needed_cores = (Memory_Per_Rule["3"] + mem_per_core - 1) // mem_per_core
-        minimum, maximum = get_rule_core_limits(3)
-        if needed_cores > maximum:
+        needed_cores = max(master_config["min_slice_cores"], (estimated_mib + mem_per_core - 1) // mem_per_core)
+        if needed_cores > master_config["cores_per_node"]:
             raise ValueError(f"Salmon index requires {needed_cores} cores for its estimated memory on this site; "
-                             f"the maximum for step 3 is {maximum}.")
-        Threads_Per_Rule["3"] = max(minimum, needed_cores)
+                             "the request exceeds the node size.")
+        Threads_Per_Rule["3"] = needed_cores
+        Memory_Per_Rule["3"] = needed_cores * mem_per_core
 if salmon_plan and 11 in themode:
     Threads_Per_Rule["11"] = 1 if local_execution else master_config["min_slice_cores"]
 
