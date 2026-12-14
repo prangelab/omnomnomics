@@ -66,6 +66,9 @@ def prepare(root, quant_prefix, seed, layout):
     for condition in ("control", "treated"):
         for replicate in (1, 2):
             sample = f"{condition}_{replicate}"
+            # Each biological replicate has its own gene-level variation across both lanes.
+            variation = [rng.gammavariate(6, 1 / 6) for _ in range(120)]
+            variation[:2] = [1.0, 1.0]
             for lane in (1, 2):
                 unit = f"{sample}_T{lane:02d}"
                 metadata.append(f"{unit}\t{sample}\t{condition}\t{layout}\tT{lane:02d}\n")
@@ -74,8 +77,10 @@ def prepare(root, quant_prefix, seed, layout):
                 for gene_number in range(120):
                     isoform = 2 if gene_number == 1 and condition == "treated" else 1
                     tx = transcripts[f"gene{gene_number:03d}.tx{isoform}"]
-                    count = (6 + gene_number % 20) * (4 if gene_number == 0 and condition == "treated" else 1)
-                    count += rng.randrange(0, 9)
+                    expected = (8 + 2 * (gene_number % 24)) * variation[gene_number]
+                    if gene_number == 0 and condition == "treated":
+                        expected *= 5
+                    count = max(1, round(expected) + rng.randrange(-2, 3))
                     if gene_number == 1:
                         count = round(count * (len(tx) - 190) / (440 - 190))
                     for n in range(count):
