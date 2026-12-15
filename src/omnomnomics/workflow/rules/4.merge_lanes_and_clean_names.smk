@@ -38,6 +38,7 @@ rule merge_bam:
         partition = master_config['partition'],
         runtime = Runtime_Per_Rule['4']
     run:
+        log_step_entry(master_config["merge_rule_num"], wildcards.sample4)
         log_once(logfile, "step4.header", "Merging BAM inputs...", f"EXECUTING STEP {master_config['merge_rule_num']}")
         log_once(logfile, "step4.inputfolder", f"Input folder: {params.inputfolder}")
         log_once(logfile, "step4.outputfolder", f"Output folder: {params.outputfolder}")

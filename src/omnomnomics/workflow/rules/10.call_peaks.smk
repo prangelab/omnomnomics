@@ -693,6 +693,7 @@ rule call_peaks:
         partition = lambda wildcards: master_config['partition'],
         runtime = lambda wildcards: Runtime_Per_Rule['10']
     run:
+        log_step_entry(master_config["callpeaks_rule_num"], "aggregate")
         log_once(logfile, "step10.header", "Calling Peaks...", f"EXECUTING STEP {master_config['callpeaks_rule_num']}")
         log_once(logfile, "step10.inputfolder", f"Input folder: {params.inputfolder1}")
         log_once(logfile, "step10.outputfolder", f"Output folder: {params.outputfolder}")

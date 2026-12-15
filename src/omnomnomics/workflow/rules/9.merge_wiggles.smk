@@ -34,6 +34,7 @@ rule merge_wiggles:
         partition=lambda wildcards: master_config['partition'],
         runtime=lambda wildcards: Runtime_Per_Rule['9']
     run:
+        log_step_entry(master_config["mergewig_rule_num"], "aggregate")
         log_once(logfile, "step9.header", "Merging BigWigs and TrackHubs...", f"EXECUTING STEP {master_config['mergewig_rule_num']}")
         log_once(logfile, "step9.inputfolder", f"Input folder: {params.inputfolder}")
         log_once(logfile, "step9.outputfolder", f"Output folder: {params.outputfolder}")

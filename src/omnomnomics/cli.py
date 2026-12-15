@@ -31,7 +31,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from datetime import date, datetime
 
-from omnomnomics import __version__, rna_quant
+from omnomnomics import __version__, monitor, rna_quant
 from omnomnomics.de_app import main as de_app_main
 from omnomnomics.de_config import DEConfigError, resolve_de_config
 from omnomnomics.genomes import genomes_main
@@ -52,7 +52,6 @@ from omnomnomics.metadata import (
     normalize_metadata_filename,
     read_metadata_table,
     resolve_de_metadata,
-    strip_legacy_fastq_read_suffix,
     write_metadata_table,
 )
 
@@ -289,98 +288,23 @@ def colorize_monitor_line(line):
    return stripped
 
 
-def load_monitor_tail(log_path, latest_lines):
+def load_monitor_tail(log_path, latest_lines, public_steps=None):
    with log_path.open('r') as handle:
        lines = handle.readlines()
-   return [colorize_monitor_line(line) for line in lines[-latest_lines:]]
-
-
-def normalize_monitor_sample_name(file_path, file_type):
-   sample_name = os.path.basename(file_path).replace(file_type, "")
-   if "fastq" in file_type or file_type.endswith(".fq.gz") or file_type.endswith(".fq"):
-       sample_name = strip_legacy_fastq_read_suffix(sample_name)
-   sample_name = sample_name.replace(".filtered", "")
-   sample_name = sample_name.replace(".sorted.dups_marked", "")
-   return sample_name
-
-
-def collect_monitor_sample_totals(experiment_dir):
-   lane_sample_files = []
-   lane_sources = [
-       ("FASTQ", FASTQ_EXTENSIONS),
-       ("trimmed_FASTQ", (".trimmed.fastq.gz", ".trimmed.fastq", ".trimmed.fq.gz", ".trimmed.fq")),
-       ("BAM", (".bam",)),
-   ]
-   for folder_name, extensions in lane_sources:
-       folder_path = Path(experiment_dir) / folder_name
-       if not folder_path.is_dir():
-           continue
-       candidate_files = []
-       for extension in extensions:
-           candidate_files.extend(folder_path.glob(f"*{extension}"))
-       if folder_name == "BAM":
-           candidate_files = [
-               path for path in candidate_files
-               if re.search(r'_L0\d+\.bam$', path.name)
-           ]
-       if candidate_files:
-           lane_sample_files = candidate_files
-           break
-
-   lane_samples = []
-   for path in lane_sample_files:
-       extension = next((ext for ext in FASTQ_EXTENSIONS if str(path).endswith(ext)), None)
-       if extension is None:
-           for ext in (".trimmed.fastq.gz", ".trimmed.fastq", ".trimmed.fq.gz", ".trimmed.fq", ".bam"):
-               if str(path).endswith(ext):
-                   extension = ext
-                   break
-       if extension is None:
-           continue
-       lane_samples.append(normalize_monitor_sample_name(str(path), extension))
-   lane_samples = sorted(set(lane_samples))
-
-   if lane_samples:
-       merged_samples = sorted(set(re.sub(r'_L00.', '', sample_name) for sample_name in lane_samples))
-       return len(lane_samples), len(merged_samples)
-
-   merged_sample_files = []
-   merged_sources = [
-       ("filtered_BAM", (".sorted.dups_marked.filtered.bam", ".filtered.bam")),
-       ("BAM", (".bam",)),
-       ("BigWigs", (".plus.bw", ".minus.bw", ".bw")),
-   ]
-   for folder_name, extensions in merged_sources:
-       folder_path = Path(experiment_dir) / folder_name
-       if not folder_path.is_dir():
-           continue
-       candidate_files = []
-       for extension in extensions:
-           candidate_files.extend(folder_path.glob(f"*{extension}"))
-       if folder_name == "BAM":
-           candidate_files = [
-               path for path in candidate_files
-               if not re.search(r'_L0\d+\.bam$', path.name)
-           ]
-       if candidate_files:
-           merged_sample_files = candidate_files
-           break
-
-   merged_samples = set()
-   for path in merged_sample_files:
-       name = path.name
-       for extension in (".sorted.dups_marked.filtered.bam", ".filtered.bam", ".plus.bw", ".minus.bw", ".bw", ".bam"):
-           if name.endswith(extension):
-               merged_samples.add(normalize_monitor_sample_name(str(path), extension))
-               break
-   return 0, len(merged_samples)
+   lines = lines[-latest_lines:]
+   if public_steps:
+       lines = [
+           re.sub(r"^(.*?: \[STEP )(\d+)(\])",
+                  lambda match: match[1] + str(public_steps.get(int(match[2]), match[2])) + match[3], line)
+           for line in lines
+       ]
+   return [colorize_monitor_line(line) for line in lines]
 
 
 def load_step_monitor_rows(experiment_dir):
    step_log_dir = Path(experiment_dir) / "run_logs" / "steps"
    if not step_log_dir.is_dir():
        return []
-   lane_total, merged_total = collect_monitor_sample_totals(experiment_dir)
    plan_path = step_log_dir / "plan.json"
    planned_totals = json.loads(plan_path.read_text()) if plan_path.exists() else {}
 
@@ -437,17 +361,9 @@ def load_step_monitor_rows(experiment_dir):
            state = "WAITING"
            state_color = ANSI_HEADER
        else:
-           state = "PENDING"
+           state = "WAITING"
            state_color = ANSI_HEADER
-       if str(step_num) in planned_totals:
-           total = planned_totals[str(step_num)]
-       elif step_num in {1, 2, 3}:
-           total = lane_total
-       elif step_num in {4, 5, 6, 7, 8, 13}:
-           total = merged_total
-       else:
-           total = running + completed + failed
-       pending = max(0, total - running - completed - failed)
+       total = planned_totals.get(str(step_num), "?")
        rows.append({
            "step_num": step_num,
            "state": state,
@@ -455,7 +371,7 @@ def load_step_monitor_rows(experiment_dir):
            "running": running,
            "completed": completed,
            "failed": failed,
-           "pending": pending,
+           "pending": 0,
            "total": total,
        })
    return rows
@@ -480,7 +396,8 @@ def render_monitor_screen(log_path, step_rows, tail_lines):
            f"{'RUNNING':>{count_width}} "
            f"{'PEND':>{count_width}} "
            f"{'DONE':>{count_width}} "
-           f"{'FAIL':>{count_width}}"
+           f"{'FAIL':>{count_width}} "
+           f"{'TOTAL':>{count_width}}"
        )
        for row in step_rows:
            step_label = f"{row['step_num']}"
@@ -490,9 +407,10 @@ def render_monitor_screen(log_path, step_rows, tail_lines):
                f"{step_label:<{step_width}} "
                f"{colored_state} "
                f"{row['running']:>{count_width}} "
-               f"{row['pending']:>{count_width}} "
+               f"{str(row['pending']):>{count_width}} "
                f"{row['completed']:>{count_width}} "
-               f"{row['failed']:>{count_width}}"
+               f"{row['failed']:>{count_width}} "
+               f"{row['total']:>{count_width}}"
            )
        print(separator)
        print("")
@@ -546,8 +464,20 @@ def monitor_main(argv):
                current_log = find_latest_run_log(experiment_dir)
                if current_log != latest_log:
                    latest_log = current_log
-               step_rows = load_step_monitor_rows(experiment_dir)
-               tail_lines = load_monitor_tail(latest_log, args.latest_lines)
+               progress = monitor.load_progress(latest_log)
+               if progress is None:
+                   public_steps = None
+                   step_rows = load_step_monitor_rows(experiment_dir)
+               else:
+                   public_steps, step_rows = progress
+                   colors = {
+                       "RUNNING": ANSI_STATUS_FIRST, "DONE": ANSI_STATUS_OK,
+                       "FAILED": ANSI_STATUS_FAIL, "RUNNING/FAIL": ANSI_STATUS_FAIL,
+                       "INCOMPLETE": ANSI_STATUS_FAIL,
+                   }
+                   for row in step_rows:
+                       row["state_color"] = colors.get(row["state"], ANSI_HEADER)
+               tail_lines = load_monitor_tail(latest_log, args.latest_lines, public_steps)
                if ".local-" in latest_log.name and not project_locked(experiment_dir):
                    for row in step_rows:
                        if row["running"]:
@@ -1415,8 +1345,12 @@ def start_log(experiment_dir, run_date, config):
     marker_dir = os.path.join(experiment_dir, "run_logs", f"omnomnomics.run.{run_date}.markers")
     tools_marker_dir = os.path.join(experiment_dir, "run_logs", f"omnomnomics.run.{run_date}.tools.markers")
     if os.path.isfile(log_file):
-        backup_log = f"{log_file}.{os.urandom(8).hex()}.backup" #Create a random backup if multiple runs
+        backup_suffix = f".{os.urandom(8).hex()}.backup"
+        backup_log = log_file + backup_suffix
         os.rename(log_file, backup_log)
+        for path in monitor.progress_paths(log_file):
+            if path.exists():
+                path.rename(str(path) + backup_suffix)
         print(f"Existing log file backed up as: {backup_log}")
     if os.path.isfile(tools_log_file):
         backup_tools_log = f"{tools_log_file}.{os.urandom(8).hex()}.backup"
@@ -1948,7 +1882,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
 
     # Setup variables
     run_date = setup_variables(experiment_dir, config)
-    if local_budget or map_tool == "salmon":
+    if local_budget or map_tool == "salmon" or dry_run:
         timestamp = datetime.now().strftime("%H%M%S-%f")
         executor = "local" if local_budget else "slurm"
         run_date += f".dry-run.{executor}-{timestamp}" if dry_run else f".{executor}-{timestamp}"
@@ -2103,7 +2037,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         else:
             delete_outputs_to_be_updated(mode_steps, config, experiment_dir, protected_sources)
 
-    if not local_budget and (not salmon_plan or not dry_run):
+    if not local_budget and not dry_run:
         reset_tracking()
     if library_manifest:
         library_manifest_file, input_associations_file = save_library_manifest(
@@ -2357,6 +2291,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         'GENOME_AUX_DIR': genome_subdir(config['genome_assembly_dir'], genome, "aux"),
         'EXPERIMENT_DIR': experiment_dir,
         'RUNDATE': run_date,
+        'DRY_RUN': dry_run,
         'INPUT_FOLDER': input_folder_mod_range_min,
         'INPUT_FILE_TYPE': input_file_type_mod_range_min,
         'INPUT': INPUT,
@@ -2457,6 +2392,10 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
 
     # Initialize the log file
     log_file = start_log(experiment_dir, run_date, config)
+    if not dry_run:
+        monitor.initialize_progress(
+            log_file, public_step_map, public_mode_steps, bool(local_budget), create_homer_tagdirs,
+        )
 
 
     dispatch_args = local_budget.snakemake_args() if local_budget else slurm_snakemake_args(config, workflow_root)

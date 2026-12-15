@@ -32,6 +32,7 @@ rule create_wiggles:
         partition=master_config['partition'],
         runtime=Runtime_Per_Rule['8']
     run:
+        log_step_entry(master_config["wig_rule_num"], wildcards.sample)
         log_once(logfile, "step8.header", "Creating BigWigs...", f"EXECUTING STEP {master_config['wig_rule_num']}")
         log_once(logfile, "step8.inputfolder", f"Input folder: {params.inputfolder}")
         log_once(logfile, "step8.outputfolder", f"Output folder: {params.outputfolder}")

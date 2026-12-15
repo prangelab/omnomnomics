@@ -34,6 +34,7 @@ rule run_star_te:
         partition=master_config['partition'],
         runtime=Runtime_Per_Rule['3']
     run:
+        log_step_entry(master_config["map_rule_num"], wildcards.sample3)
         log_once(logfile, "step3.header", "Mapping reads...", f"EXECUTING STEP {master_config['map_rule_num']}")
         log_once(logfile, "step3.inputfolder", f"Input folder: {params.inputfolder}")
         log_once(logfile, "step3.outputfolder", f"Output folder: {params.outputfolder}")

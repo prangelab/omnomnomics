@@ -76,6 +76,7 @@ rule bam_stats:
         partition=master_config['partition'],
         runtime=Runtime_Per_Rule['7']
     run:
+        log_step_entry(master_config["stats_rule_num"], wildcards.sample)
         log_once(logfile, "step7.header", "Generating pre/post-filter alignment QC summaries...", f"EXECUTING STEP {master_config['stats_rule_num']}")
         log_once(logfile, "step7.prefilterfolder", f"Pre-filter BAM folder: {params.prefilterfolder}")
         log_once(logfile, "step7.postfilterfolder", f"Post-filter BAM folder: {params.inputfolder}")

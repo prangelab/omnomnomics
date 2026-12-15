@@ -51,12 +51,12 @@ rule run_fastp:
         runtime=Runtime_Per_Rule['1']
     run:
         def run_fastp(logfile, trim_tool, seq_type, threads, fastq1, fastq2, inputfolder, outputfolder, sample, trimmed_fastq1, trimmed_fastq2, trim_metrics_output, adapter_mode, adapter_sequence, adapter_sequence_r2):
+            tracking = begin_step_sample(master_config['trim_rule_num'], sample, "run_fastp")
             log_once(logfile, "step1.header", "Trimming reads...", f"EXECUTING STEP {master_config['trim_rule_num']}")
             log_once(logfile, "step1.inputfolder", f"Input folder: {inputfolder}")
             log_once(logfile, "step1.outputfolder", f"Output folder: {outputfolder}")
             log_once(logfile, "step1.trimtool", f"Trim Tool: {trim_tool}")
             log_once(logfile, "step1.fastp_adapter_mode", f"fastp adapter mode: {adapter_mode}")
-            tracking = begin_step_sample(master_config['trim_rule_num'], sample, "run_fastp")
 
             fastp_version = subprocess.check_output(["fastp", "--version"], stderr=subprocess.STDOUT)
             log_once(logfile, "step1.fastp_version", "\n" + fastp_version.decode("utf-8"), "FASTP VERSION")

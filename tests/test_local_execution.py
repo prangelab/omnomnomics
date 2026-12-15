@@ -359,6 +359,45 @@ class LocalWorkflowTests(LibraryFixture):
                 metrics = peak_dir / "peak_qc" / f"{assay}.peak_qc_metrics.tsv"
                 self.assertIn("A.MACS3.optimized", metrics.read_text())
 
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("fastp", "fastqc", "hisat2-build")),
+                         "Requires FASTQ preprocessing and alignment tools")
+    def test_monitor_uses_merged_rna_samples_and_reports_reused_jobs(self):
+        import gzip
+
+        genome = self.assembly / "test"
+        reference = "".join(random.Random(42).choices("ACGT", k=1000))
+        fasta = genome / "fasta/genome.fa"
+        fasta.write_text(f">chr1\n{reference}\n")
+        index = genome / "hisat2"
+        index.mkdir()
+        subprocess.run(["hisat2-build", str(fasta), str(index / "test")],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        meta = ["filename\tlibrary\tcondition\ttechnical_replicate"]
+        for library in ("A", "B"):
+            for unit in ("T01", "T02"):
+                source, = self.fastq(f"{library}_{unit}")
+                with gzip.open(source, "wt") as handle:
+                    handle.write(f"@read\n{reference[100:180]}\n+\n{'I' * 80}\n")
+                meta.append(f"{source.name}\t{library}\tcontrol\t{unit}")
+        metadata = self.project / "metadata.tsv"
+        metadata.write_text("\n".join(meta) + "\n")
+        flags = ("-m", str(metadata), "--sample-name", "library", "--sample-type", "condition",
+                 "--trim-tool", "fastp")
+        self.invoke_assay("rna", "1-6", *flags)
+        log = cli.find_latest_run_log(self.project)
+        _, rows = cli.monitor.load_progress(log)
+        self.assertEqual([(row["step_num"], row["total"], row["completed"], row["pending"])
+                          for row in rows], [(1, 4, 4, 0), (2, 4, 4, 0), (3, 4, 4, 0), (4, 2, 2, 0), (5, 2, 2, 0), (6, 2, 2, 0)])
+        for step in range(1, 7):
+            lines = [line for line in log.read_text().splitlines() if f"[STEP {step}]" in line]
+            self.assertIn("first sample entered", lines[0])
+            self.assertEqual(sum("first sample entered" in line for line in lines), 1)
+        self.assertIn("Nothing to be done", self.invoke_assay("rna", "6", *flags))
+        _, rows = cli.monitor.load_progress(cli.find_latest_run_log(self.project))
+        self.assertEqual([(row["step_num"], row["state"], row["completed"])
+                          for row in rows], [(6, "DONE", 2)])
+
     def test_rna_dry_run_groups_illumina_mates_by_sample_and_lane(self):
         for sample in ("HBR", "UHR"):
             for mate in (1, 2):

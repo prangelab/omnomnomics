@@ -46,11 +46,11 @@ rule run_skewer:
         runtime = Runtime_Per_Rule['1']
     run:
         def run_skewer(logfile, trim_tool, seq_type, threads, fastq1, fastq2, inputfolder, outputfolder, sample, trimmed_fastq1, trimmed_fastq2, trim_metrics_output):
+            tracking = begin_step_sample(master_config['trim_rule_num'], sample, "run_skewer")
             log_once(logfile, "step1.header", "Trimming reads...", f"EXECUTING STEP {master_config['trim_rule_num']}")
             log_once(logfile, "step1.inputfolder", f"Input folder: {inputfolder}")
             log_once(logfile, "step1.outputfolder", f"Output folder: {outputfolder}")
             log_once(logfile, "step1.trimtool", f"Trim Tool: {trim_tool}")
-            tracking = begin_step_sample(master_config['trim_rule_num'], sample, "run_skewer")
 
             skewer_version = subprocess.check_output(["skewer", "--version"])
             log_once(logfile, "step1.skewer_version", "\n"+skewer_version.decode("utf-8"), "SKEWER VERSION")

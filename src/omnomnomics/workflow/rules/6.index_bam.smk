@@ -26,6 +26,7 @@ rule index_bam:
         partition = master_config['partition'],
         runtime = Runtime_Per_Rule['6']
     run:
+        log_step_entry(master_config["index_rule_num"], wildcards.sample)
         log_once(logfile, "step6.header", "Index BAM files...", f"EXECUTING STEP {master_config['index_rule_num']}")
         log_once(logfile, "step6.inputfolder", f"Input folder: {params.inputfolder}")
         log_once(logfile, "step6.outputfolder", f"Output folder: {params.outputfolder}")

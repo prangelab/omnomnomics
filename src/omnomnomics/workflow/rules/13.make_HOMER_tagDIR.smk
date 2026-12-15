@@ -41,6 +41,7 @@ rule create_homer_tagDir:
         partition = master_config['partition'],
         runtime = Runtime_Per_Rule[str(master_config['homer_tagdir_rule_num'])]
     run:
+        log_step_entry(master_config["homer_tagdir_rule_num"], wildcards.sample)
         homer_step = master_config['homer_tagdir_rule_num']
         log_once(logfile, f"step{homer_step}.header", "Creating optional HOMER tag directory exports...", f"EXECUTING STEP {homer_step}")
         log_once(logfile, f"step{homer_step}.inputfolder", f"Input folder: {params.inputfolder}")

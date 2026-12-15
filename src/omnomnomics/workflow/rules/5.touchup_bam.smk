@@ -47,6 +47,7 @@ rule touchup_bam:
         partition = master_config['partition'],
         runtime = Runtime_Per_Rule['5']
     run:
+        log_step_entry(master_config["touchup_rule_num"], wildcards.sample5)
         log_once(logfile, "step5.header", "Touching up BAM files with samtools (collate | fixmate | sort | markdup | filter)...", f"EXECUTING STEP {master_config['touchup_rule_num']}")
         log_once(logfile, "step5.inputfolder", f"Input folder: {params.inputfolder}")
         log_once(logfile, "step5.outputfolder", f"Output folder: {params.outputfolder}")

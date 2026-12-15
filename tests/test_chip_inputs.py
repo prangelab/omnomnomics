@@ -308,9 +308,10 @@ class ManifestTests(LibraryFixture):
         with Path(config["EXPERIMENT_METADATA_FILE"]).open() as handle:
             experiments = list(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual([entry["role"] for entry in experiments], ["chip"])
-        totals = {entry["step_num"]: entry["total"] for entry in cli.load_step_monitor_rows(self.project)}
-        self.assertEqual(totals[3], 1)
-        self.assertEqual(totals[5], 2)
+        plan = json.loads(Path(config["LIBRARY_MANIFEST_FILE"]).read_text())["work"]
+        self.assertEqual(len(plan["3"]), 1)
+        self.assertEqual(len(plan["5"]), 2)
+        self.assertFalse((self.project / "run_logs/steps/plan.json").exists())
 
 
 class SnakemakePreprocessingTests(LibraryFixture):
@@ -325,6 +326,11 @@ class SnakemakePreprocessingTests(LibraryFixture):
         command = [sys.executable, "-m", "snakemake", "--snakefile", str(cli.WORKFLOW_ROOT / "Snakefile.smk"), "--config", f"config_file={config_path}", "--cores", "2", "--scheduler", "greedy", "--rerun-triggers", "mtime", "--latency-wait", "1", "--nocolor"]
         if dry_run:
             command.append("--dry-run")
+        else:
+            config = yaml.safe_load(config_path.read_text())
+            cli.reset_step_tracking(config["THEMODE"], self.project)
+            config["DRY_RUN"] = False
+            config_path.write_text(yaml.safe_dump(config))
         if "--forcerun" in self.dispatch_command:
             command.extend(self.dispatch_command[self.dispatch_command.index("--forcerun"):])
         result = subprocess.run(

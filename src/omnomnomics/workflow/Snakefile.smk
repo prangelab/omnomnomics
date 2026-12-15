@@ -27,7 +27,7 @@ from omnomnomics.library_manifest import load_manifest, write_stable_text
 from omnomnomics.preprocessing import LibraryRuntime
 from omnomnomics.chip_inputs import validate_preparation_scope
 from omnomnomics.local_execution import checked_memory_request, local_rule_resources
-from omnomnomics import rna_quant
+from omnomnomics import monitor, rna_quant
 from omnomnomics.metadata import strip_legacy_fastq_read_suffix
 
 
@@ -185,7 +185,6 @@ def step_tracking_paths(step_num):
         "started_dir": os.path.join(step_state_dir, "started"),
         "completed_dir": os.path.join(step_state_dir, "completed"),
         "failed_dir": os.path.join(step_state_dir, "failed"),
-        "entered_marker": os.path.join(step_state_dir, "entered.marker"),
         "finished_marker": os.path.join(step_state_dir, "finished.marker"),
     }
 
@@ -260,17 +259,22 @@ def worker_log_path(rule_log_subdir):
     return os.path.join(experiment_dir, "slurm_logs", rule_log_subdir, f"{rule_log_subdir}.{job_id}.out")
 
 
+def log_step_entry(step_num, sample):
+    marker = os.path.join(log_marker_dir, f"step{step_num:02d}.entered.marker")
+    if os.path.exists(marker):
+        return
+    with open(marker + ".lock", "a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if not os.path.exists(marker):
+            log_it(logfile, f"first sample entered ({sample})", f"STEP {step_num} STATUS")
+            open(marker, "a").close()
+
+
 def begin_step_sample(step_num, sample, rule_log_subdir):
+    log_step_entry(step_num, sample)
     paths = ensure_step_tracking_dirs(step_num)
     start_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     started_marker = os.path.join(paths["started_dir"], sample)
-    entered_first = False
-    try:
-        fd = os.open(paths["entered_marker"], os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.close(fd)
-        entered_first = True
-    except FileExistsError:
-        pass
     try:
         fd = os.open(started_marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.close(fd)
@@ -288,8 +292,6 @@ def begin_step_sample(step_num, sample, rule_log_subdir):
             "worker_log": worker_log_path(rule_log_subdir),
         },
     )
-    if entered_first:
-        log_it(logfile, f"first sample entered ({sample})", f"STEP {step_num} STATUS")
     return {"start_time": start_time, "paths": paths}
 
 
@@ -361,6 +363,10 @@ onstart:
     global start_time
     start_time = time.time()
     if not is_worker_job:
+        monitor.start_progress(
+            logfile, workflow.scheduler.dag,
+            monitor.rule_steps(workflow_config, master_config, workflow.rules, themode),
+        )
         log_it(logfile, "Pipeline started at {}\n".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")), "PIPELINE START TIME")
 
 onerror:
@@ -369,6 +375,7 @@ onerror:
     elapsed_time = end_time - start_time
     elapsed_minutes = elapsed_time / 60
     if not is_worker_job:
+        monitor.finish_progress(logfile)
         log_it(logfile, "Pipeline failed at {}\n".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")), "PIPELINE RUN TIME")
         log_it(logfile, "Total elapsed time: {:.2f} minutes\n".format(elapsed_minutes))
 
@@ -1321,7 +1328,8 @@ if library_runtime:
     if not is_worker_job:
         step_plan = {step: len(jobs) for step, jobs in library_runtime.work.items()}
         step_plan.update({str(step): expected_sample_count_for_step(step) for step in themode if step > 7})
-        write_stable_text(os.path.join(step_log_dir, "plan.json"), json.dumps(step_plan, sort_keys=True))
+        if not config.get("DRY_RUN"):
+            write_stable_text(os.path.join(step_log_dir, "plan.json"), json.dumps(step_plan, sort_keys=True))
         log_it(logfile, f"Libraries: {len(samples2)} ChIP, {len(input_samples)} input. Associations: {config['INPUT_ASSOCIATIONS_FILE']}", "INPUT LIBRARIES")
 
 if library_runtime:
@@ -1701,6 +1709,7 @@ def apply_salmon_retention():
 
 onsuccess:
     if not is_worker_job:
+        monitor.finish_progress(logfile)
         ##Final things:
         #---------------------------------------------------------------------------------------------------------------
         # Run multiqc to gather all stats
