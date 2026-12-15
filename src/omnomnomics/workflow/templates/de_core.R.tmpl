@@ -1846,9 +1846,11 @@ resolve_factor_coefficient <- function(factor_name, numerator, denominator, avai
   NULL
 }
 
+__LFC_SHRINK_HELPER__
+
 shrink_factor_contrast <- function(dds, base_res, factor_name, numerator, denominator, shrink_type) {
   if (!identical(tolower(shrink_type), "apeglm")) {
-    return(DESeq2::lfcShrink(
+    return(shrink_lfc(
       dds,
       contrast = c(factor_name, numerator, denominator),
       type = shrink_type
@@ -1863,7 +1865,7 @@ shrink_factor_contrast <- function(dds, base_res, factor_name, numerator, denomi
   if (is.null(coefficient_match)) {
     stop("No single DESeq2 coefficient represents this factor contrast for apeglm shrinkage.")
   }
-  coefficient_res <- DESeq2::lfcShrink(
+  coefficient_res <- shrink_lfc(
     dds,
     coef = coefficient_match$coefficient,
     type = shrink_type
@@ -2125,7 +2127,7 @@ for (contrast_cfg in contrast_plan) {
       if (contrast_type == "factor") {
         shrink_factor_contrast(dds, base_res, factor_name, numerator, denominator, shrink_type)
       } else {
-        DESeq2::lfcShrink(dds, coef = coefficient_name, type = shrink_type)
+        shrink_lfc(dds, coef = coefficient_name, type = shrink_type)
       },
       error = function(e) {
         message("lfcShrink failed for ", contrast_label, ": ", conditionMessage(e), ". Falling back to unshrunk results.")

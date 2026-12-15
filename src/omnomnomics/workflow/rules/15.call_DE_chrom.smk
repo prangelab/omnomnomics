@@ -436,6 +436,7 @@ rule call_DE_chrom:
             template_path = os.path.join(workflow_root, "templates", "de_core_chrom.R.tmpl")
             if not os.path.isfile(template_path):
                 raise FileNotFoundError(f"DE template file not found: {template_path}")
+            lfc_shrink_helper = Path(workflow_root, "R", "de_shared", "lfc_shrink.R").read_text(encoding="utf-8")
 
             analysis_scripts = []
             customization_scripts = []
@@ -570,6 +571,7 @@ rule call_DE_chrom:
                         if latent_cfg.get("n_sv") not in (None, "", "NA")
                         else "NA_integer_"
                     ),
+                    "__LFC_SHRINK_HELPER__": lfc_shrink_helper,
                     "__SHRINK_ENABLED__": _r_bool(lfc_cfg.get("enabled", True)),
                     "__SHRINK_TYPE__": _r_string(str(lfc_cfg.get("type", "apeglm"))),
                     "__SHRINK_FOR_TABLES__": _r_bool(lfc_cfg.get("use_for_tables", True)),
