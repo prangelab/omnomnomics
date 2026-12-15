@@ -56,10 +56,13 @@ omnomnomics rna -i EXPERIMENT -g GRCh38 -m metadata.tsv --sample-name sample \
   --de-columns condition --site-config site.yaml -M salmon -j auto --dry-run
 ```
 
-The index uses the installed genome FASTA and GTF. A provider transcript
-FASTA can be selected with `--transcripts` and `--annotation-release`. If
-several indexes exist, pass the desired `reference.json` with
-`--salmon-reference`. On Slurm, run index preparation as its own batch job.
+Use `genomes quant-index` for an existing assembly. For a fresh install,
+include `salmon` in [`genomes install --indexers`](../guides/genomes.md).
+Both use the installed genome FASTA and GTF. With `quant-index`, a provider
+transcript FASTA can be selected with `--transcripts` and
+`--annotation-release`. If several indexes exist, pass the desired
+`reference.json` with `--salmon-reference`. On Slurm, run index preparation
+as its own batch job.
 
 `-j 3` starts with trimmed FASTQ, `-j 11` with completed sample quants and
 their reference, and `-j 12` with the saved tximport bundle. Supply the

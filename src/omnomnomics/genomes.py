@@ -142,6 +142,7 @@ def parse_genomes_arguments(argv):
     quant_parser.add_argument("--rna-quant-prefix")
 
     install_parser = subparsers.add_parser("install", help="Download and normalize one or more assemblies")
+    install_parser.add_argument("--site-config", default=argparse.SUPPRESS)
     install_parser.add_argument("--species", default="homo sapiens", help="Species search term if no assemblies are given")
     install_parser.add_argument(
         "--assembly",
@@ -167,9 +168,10 @@ def parse_genomes_arguments(argv):
         "--indexers",
         nargs="+",
         default=["hisat2", "star"],
-        choices=["hisat2", "star"],
-        help="Which aligner indexes to require and normalize",
+        choices=["hisat2", "star", "salmon"],
+        help="Indexes to prepare for each assembly (default: hisat2 star)",
     )
+    install_parser.add_argument("--rna-quant-prefix", help="Salmon environment prefix (overrides site configuration)")
     install_parser.add_argument(
         "--mask",
         default="soft",
@@ -959,6 +961,29 @@ def install_assembly(
     return normalized_root
 
 
+def salmon_index_prefix(args, config):
+    prefix = args.rna_quant_prefix or config.get("rna_quant_prefix")
+    if not prefix:
+        raise SystemExit("Set rna_quant_prefix in your site configuration or use --rna-quant-prefix.")
+    if args.threads < 1:
+        raise SystemExit("Salmon index preparation requires at least one thread.")
+    return prefix
+
+
+def prepare_salmon_index(assembly, prefix, threads, *, transcripts=None, release=None):
+    from omnomnomics.rna_quant import build_reference
+
+    print(f"Preparing Salmon index for '{assembly.name}'", flush=True)
+    try:
+        manifest = build_reference(
+            assembly, prefix, parse_gtf_attributes,
+            provider_fasta=transcripts, release=release, threads=threads,
+        )
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"Salmon reference preparation failed: {exc}") from exc
+    print(f"Salmon reference: {manifest}")
+
+
 def genomes_main(argv, workflow_root, workflow_config_file, default_site_config):
     args = parse_genomes_arguments(argv)
     site_config_file = Path(args.site_config).expanduser().resolve() if args.site_config else default_site_config
@@ -971,21 +996,14 @@ def genomes_main(argv, workflow_root, workflow_config_file, default_site_config)
     }.get(args.genomes_command, args.genomes_command)
 
     if genomes_command == "quant-index":
-        from omnomnomics.rna_quant import build_reference
-
-        prefix = args.rna_quant_prefix or config.get("rna_quant_prefix")
-        if not prefix or args.threads < 1:
-            raise SystemExit("Set rna_quant_prefix and choose at least one thread.")
+        prefix = salmon_index_prefix(args, config)
         root = Path(config["genome_assembly_dir"])
-        if args.assembly not in {entry.name for entry in root.iterdir() if entry.is_dir()}:
+        if not root.is_dir() or args.assembly not in {entry.name for entry in root.iterdir() if entry.is_dir()}:
             raise SystemExit(f"Unknown installed assembly: {args.assembly}")
-        try:
-            manifest = build_reference(root / args.assembly, prefix, parse_gtf_attributes,
-                                       provider_fasta=args.transcripts, release=args.annotation_release,
-                                       threads=args.threads)
-        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-            raise SystemExit(f"Salmon reference preparation failed: {exc}") from exc
-        print(f"Salmon reference: {manifest}")
+        prepare_salmon_index(
+            root / args.assembly, prefix, args.threads,
+            transcripts=args.transcripts, release=args.annotation_release,
+        )
         return
 
     if genomes_command == "installed":
@@ -1030,6 +1048,16 @@ def genomes_main(argv, workflow_root, workflow_config_file, default_site_config)
         print_rows(rows, args.limit)
         return
 
+    salmon_prefix = None
+    if "salmon" in args.indexers and not args.dry_run:
+        from omnomnomics.rna_quant import executable, salmon_version
+
+        salmon_prefix = salmon_index_prefix(args, config)
+        try:
+            salmon_version(executable(salmon_prefix, "salmon"))
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f"Salmon environment check failed: {exc}") from exc
+
     targets = list(args.assembly)
     if not targets:
         resolved_assembly, rows = resolve_default_assembly(genomepy, args.species, args.provider)
@@ -1043,6 +1071,7 @@ def genomes_main(argv, workflow_root, workflow_config_file, default_site_config)
         final_root = Path(config["genome_assembly_dir"]) / assembly_name
         print(f"Preparing assembly '{assembly_name}' in {final_root}")
         if args.dry_run:
+            print(f"Indexes to prepare: {', '.join(args.indexers)}")
             continue
         installed_path = install_assembly(
             genomepy=genomepy,
@@ -1058,6 +1087,8 @@ def genomes_main(argv, workflow_root, workflow_config_file, default_site_config)
             cache_blacklist=not args.skip_blacklist,
         )
         print(f"Installed '{assembly_name}' to {installed_path}")
+        if salmon_prefix:
+            prepare_salmon_index(installed_path, salmon_prefix, args.threads)
         cached_blacklist = find_cached_blacklist_bed(config["genome_assembly_dir"], assembly_name)
         if cached_blacklist:
             print(f"Cached blacklist BED: {cached_blacklist}")

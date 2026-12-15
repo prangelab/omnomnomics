@@ -2,7 +2,7 @@
 
 **Ontwerpbesluit van 11 december 2026.** Omnomnomics krijgt een optionele route van bulk-RNA-FASTQ naar transcriptabundantie, genkwantificatie en de bestaande differentiële analyse. De gebruiker kiest `omnomnomics rna -M salmon`. Salmon krijgt een eigen stap-3-regel. Alle compatibele lanes van één biologisch monster gaan samen één quantjob in. Stap 11 aggregeert transcripten naar genen met tximport. Stap 12 gebruikt het volledige tximport-object in DESeq2.
 
-**Status op 14 december 2026.** De eerste implementatie omvat CLI, referentiebouw, stap 3, 11 en 12, rapportage en een optionele Linux x86-64-lock. De lokale DAG- en R-controles gebruiken testdubbels voor Salmon, de tximport-stap en FastQC. De native Linux-acceptatie met de echte gelockte tools staat open. Lokale prestatiebenchmarking, native macOS-uitvoering en een tweede quantifier zijn vervolgwerk.
+**Status op 15 december 2026.** De eerste implementatie omvat CLI, referentiebouw, stap 3, 11 en 12, rapportage en een optionele Linux x86-64-lock. De synthetische acceptatie met de gelockte tools op Beast, de macOS Explorer-controle van beide resultaatarchieven en de vergelijking op zes echte RNA-bibliotheken zijn geslaagd. Lokale prestatiebenchmarking, native macOS-uitvoering en een tweede quantifier zijn vervolgwerk.
 
 ## 1. Doel en uitgangssituatie
 
@@ -65,7 +65,7 @@ De bestaande muis-forebraintutorial vormt een concrete acceptatietest. Acht sing
 
 ## 4. Referentie, tx2gene en index
 
-Breid het bestaande model `<genome_assembly_dir>/<assembly>/` uit met een afzonderlijke actie, voorlopig `omnomnomics genomes quant-index`. Deze actie vult een geïnstalleerde assembly aan. De bestaande `genomes install --force` kan een hele assembly vervangen en is daarom ongeschikt voor deze toevoeging. Toon de aanwezige en geverifieerde quantreferenties bij `genomes installed`. Resolutie volgt de bestaande workflow-, site- en runconfiguratie. [Genoomgids](../guides/genomes.md) · [Huidige genomehelper](../../src/omnomnomics/genomes.py)
+Het bestaande model `<genome_assembly_dir>/<assembly>/` ondersteunt `omnomnomics genomes quant-index` om een geïnstalleerde assembly aan te vullen. Bij een nieuwe assembly kan Salmon ook worden aangevraagd met `genomes install --indexers`, bijvoorbeeld `--indexers hisat2 salmon`. Beide gebruiken dezelfde referentiebouwer en opslagindeling. Resolutie volgt de bestaande workflow-, site- en runconfiguratie. Een overzicht van aanwezige en geverifieerde quantreferenties bij `genomes installed` is een afzonderlijke uitbreiding. [Genoomgids](../guides/genomes.md) · [Genomehelper](../../src/omnomnomics/genomes.py)
 
 | Bestand of directory onder de assembly | Inhoud |
 |---|---|
@@ -268,6 +268,18 @@ pipelinecommit vast.
 - De werkelijke index, FASTQ's en BAM's blijven bij de pipeline. De
   app leest voltooide resultaten. De statistische vergelijking gebeurt op
   Beast en de Mac-test controleert de weergave en export van die resultaten.
+
+### Vergelijking op echte RNA-FASTQ's
+
+Koen draaide op Beast zes paired-end HBR/UHR-bibliotheken met gedeelde
+voorbewerking en GRCh38. Voor `HBR_vs_UHR` waren er 379 gedeelde gen-ID's.
+Bij de 341 gedeelde genen met `baseMean ≥ 10` in beide routes was Spearman ρ
+voor de log2-fold-changes 0,967. Alle 144 genen uit die groep met
+`|log2FC| ≥ 1` in beide routes hadden dezelfde richting. Bij `padj < 0,05`
+en `|log2FC| ≥ 1` waren er 195 significante genen met Salmon en 183 met
+HISAT2 + featureCounts, waarvan 159 in beide. Na afloop nam de Salmon-map
+234 MiB in, de alignmentmap 218 MiB, de gedeelde voorbewerking 131 MiB en
+de referentiemap 11,17 GiB. Looptijd en piekopslag vallen buiten deze cijfers.
 
 ## 10. Vervolgvragen na de functionele oplevering
 
