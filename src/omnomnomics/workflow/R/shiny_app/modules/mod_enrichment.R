@@ -7,19 +7,22 @@ mod_enrichment_ui <- function(id) {
       shiny::column(4, shiny::numericInput(ns("dc_top_n"), "Top decoupleR regulators", value = 20, min = 5, step = 1)),
       shiny::column(4, shiny::downloadButton(ns("download_cp_plot"), "Download CP Plot PDF"))
     ),
-    shiny::checkboxInput(ns("dc_include_all_genes"), "Include decoupleR all-genes outputs", value = FALSE),
     shiny::verbatimTextOutput(ns("status")),
     shiny::h4("clusterProfiler (Hallmark/Reactome/etc.)"),
     shiny::uiOutput(ns("cp_plots_ui")),
     shiny::tableOutput(ns("cp_table")),
     shiny::h4("decoupleR"),
+    shiny::checkboxInput(ns("dc_include_all_genes"), "Include decoupleR all-genes outputs", value = FALSE),
     shiny::uiOutput(ns("dc_plots_ui")),
+    shiny::uiOutput(ns("dc_sample_heatmaps_ui")),
     shiny::tableOutput(ns("dc_table"))
   )
 }
 
 mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
+    cp_top_n <- explorer_number(input, "cp_top_n", 10, min = 1)
+    dc_top_n <- explorer_number(input, "dc_top_n", 20, min = 1)
     sanitize_id <- function(x) {
       gsub("[^A-Za-z0-9_]+", "_", tolower(as.character(x)))
     }
@@ -31,7 +34,9 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
       }
       out <- tbl
       base <- sub("\\.tsv$", "", basename(as.character(out$source_file)))
-      base <- sub(paste0("^", contrast_id, "\\."), "", base)
+      prefix <- paste0(contrast_id, ".")
+      has_prefix <- startsWith(base, prefix)
+      base[has_prefix] <- substring(base[has_prefix], nchar(prefix) + 1L)
       if (kind == "cp") {
         out$method <- ifelse(grepl("\\.GSEA$", base), "GSEA", "ORA")
         out$direction <- ifelse(grepl("\\.up\\.ORA$", base), "up", ifelse(grepl("\\.down\\.ORA$", base), "down", ifelse(out$method == "GSEA", "ranked", "all")))
@@ -81,11 +86,12 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
       colors
     })
 
-    dc_split <- shiny::reactive({
-      payload <- decoupler_payload()
+    dc_contrast_split <- shiny::reactive({
+      payload <- enrichment_payload()$decoupler
       if (is.null(payload) || !nrow(payload)) {
         return(list())
       }
+      payload <- payload[payload$scope == "DE_genes", , drop = FALSE]
       split(payload, payload$category)
     })
 
@@ -100,6 +106,21 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
         dc_tbl <- dc_tbl[dc_tbl$scope == "DE_genes", , drop = FALSE]
       }
       dc_tbl
+    })
+
+    dc_sample_heatmaps <- shiny::reactive({
+      tbl <- decoupler_payload()
+      if (is.null(tbl)) return(list())
+      tbl <- tbl[tbl$scope == "all_genes", , drop = FALSE]
+      matrices <- lapply(split(tbl, tbl$category), decoupler_sample_matrix, top_n = dc_top_n())
+      Filter(Negate(is.null), matrices)
+    })
+
+    heatmap_appearance <- shiny::reactive({
+      style <- if (is.null(plot_settings)) default_heatmap_appearance() else plot_settings$heatmap_appearance()
+      if (is.na(style$cellheight)) style$cellheight <- 14
+      if (is.na(style$cellwidth)) style$cellwidth <- 12
+      style
     })
 
     output$status <- shiny::renderText({
@@ -124,7 +145,7 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
         shiny::tags$section(
           class = "explorer-enrichment-plot",
           shiny::h5(explorer_enrichment_title(split_list[[index]])),
-          shiny::plotOutput(session$ns(plot_id), height = paste0(max(360, 80 + as.integer(input$cp_top_n) * 38), "px"))
+          shiny::plotOutput(session$ns(plot_id), height = paste0(max(360, 80 + cp_top_n() * 38), "px"))
         )
       })
       do.call(shiny::tagList, ui_items)
@@ -140,7 +161,7 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
           one_df <- split_list[[index]]
           plot_id <- paste0("cp_plot_", index)
           output[[plot_id]] <- shiny::renderPlot({
-            p <- plot_cp_top_terms(one_df, top_n = input$cp_top_n, colors = cp_colors())
+            p <- plot_cp_top_terms(one_df, top_n = cp_top_n(), colors = cp_colors())
             shiny::req(p)
             p
           })
@@ -157,14 +178,14 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
     })
 
     output$dc_plots_ui <- shiny::renderUI({
-      split_list <- dc_split()
+      split_list <- dc_contrast_split()
       if (length(split_list) == 0) {
-        return(shiny::tags$em("No decoupleR enrichment tables found for this contrast."))
+        return(shiny::tags$em("No decoupleR DE-genes activity scores found for this contrast."))
       }
       ui_items <- lapply(names(split_list), function(cat_name) {
         plot_id <- paste0("dc_plot_", sanitize_id(cat_name))
         shiny::tagList(
-          shiny::h5(cat_name),
+          shiny::h5(gsub("_", " ", cat_name, fixed = TRUE), "(DE genes)"),
           shiny::plotOutput(session$ns(plot_id), height = "420px")
         )
       })
@@ -172,7 +193,7 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
     })
 
     observe_dc_plots <- shiny::observe({
-      split_list <- dc_split()
+      split_list <- dc_contrast_split()
       if (length(split_list) == 0) {
         return(invisible(NULL))
       }
@@ -182,13 +203,55 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
           one_df <- split_list[[one_cat]]
           plot_id <- paste0("dc_plot_", sanitize_id(one_cat))
           output[[plot_id]] <- shiny::renderPlot({
-            p <- plot_decoupler_top(one_df, top_n = input$dc_top_n)
+            p <- plot_decoupler_top(one_df, top_n = dc_top_n())
             shiny::req(p)
-            p + ggplot2::ggtitle(one_cat)
+            p
           })
         })
       }
       invisible(NULL)
+    })
+
+    output$dc_sample_heatmaps_ui <- shiny::renderUI({
+      if (!isTRUE(input$dc_include_all_genes)) return(NULL)
+      matrices <- dc_sample_heatmaps()
+      if (!length(matrices)) {
+        return(shiny::tags$em("No decoupleR all-genes sample activity scores found for this contrast."))
+      }
+      shiny::tagList(
+        shiny::h5("Activity by sample (all genes)"),
+        lapply(names(matrices), function(category) {
+          plot_id <- paste0("dc_samples_", sanitize_id(category))
+          shiny::tags$section(
+            shiny::h6(gsub("_", " ", category, fixed = TRUE)),
+            shiny::tags$div(class = "explorer-heatmap-scroll",
+              shiny::plotOutput(session$ns(plot_id), height = "auto"))
+          )
+        })
+      )
+    })
+
+    observe_dc_sample_heatmaps <- shiny::observe({
+      matrices <- dc_sample_heatmaps()
+      for (category in names(matrices)) {
+        local({
+          mat <- matrices[[category]]
+          plot_id <- paste0("dc_samples_", sanitize_id(category))
+          output[[plot_id]] <- shiny::renderPlot({
+            limit <- max(abs(mat), na.rm = TRUE)
+            if (limit == 0) limit <- 1
+            complete <- !anyNA(mat)
+            do.call(pheatmap::pheatmap, c(list(
+              mat = mat,
+              color = grDevices::colorRampPalette(c("#5479A2", "#F7FAFC", "#D77A63"))(101),
+              breaks = seq(-limit, limit, length.out = 102),
+              cluster_rows = complete && nrow(mat) > 1L,
+              cluster_cols = complete && ncol(mat) > 1L
+            ), heatmap_appearance()))
+          }, width = function() heatmap_plot_size(ncol(mat), heatmap_appearance()$cellwidth, "auto"),
+             height = function() heatmap_plot_size(nrow(mat), heatmap_appearance()$cellheight, 420))
+        })
+      }
     })
 
     output$dc_table <- shiny::renderTable({
@@ -212,10 +275,10 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
           grDevices::dev.off()
           return(invisible(NULL))
         }
-        grDevices::pdf(file, width = 11, height = max(6, 2 + as.integer(input$cp_top_n) * 0.4))
+        grDevices::pdf(file, width = 11, height = max(6, 2 + cp_top_n() * 0.4))
         on.exit(grDevices::dev.off(), add = TRUE)
         for (one_df in split_list) {
-          p <- plot_cp_top_terms(one_df, top_n = input$cp_top_n, colors = cp_colors())
+          p <- plot_cp_top_terms(one_df, top_n = cp_top_n(), colors = cp_colors())
           if (!is.null(p)) print(p + ggplot2::ggtitle(explorer_enrichment_title(one_df)))
         }
         invisible(NULL)
@@ -225,6 +288,7 @@ mod_enrichment_server <- function(id, selected_contrast, plot_settings = NULL) {
     session$onSessionEnded(function() {
       observe_cp_plots$destroy()
       observe_dc_plots$destroy()
+      observe_dc_sample_heatmaps$destroy()
     })
   })
 }

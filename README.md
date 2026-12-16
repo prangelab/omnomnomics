@@ -667,10 +667,13 @@ Common step-12 config errors:
 
 ### Run the Differential Explorer locally (recommended workflow)
 
-The Differential Explorer is the packaged Shiny interface for interactive use after differential analysis has finished on HPC.
+The Differential Explorer opens completed RNA, ATAC and ChIP differential
+results. Standalone packages for Apple Silicon macOS, Windows x64 and Linux
+x86-64 are available in the [GitHub releases](https://github.com/prangelab/omnomnomics/releases).
+See the [desktop installation guide](docs/guides/differential-explorer.md#standalone-desktop-download).
 
 Typical workflow:
-1. Run step 12 on HPC.
+1. Run RNA differential analysis (step 12) or chromatin differential analysis (step 14).
 2. Copy or sync `DE_calling/` from HPC to your local machine.
 3. Launch the app locally and load that project folder (or `DE_calling/` directly).
 
@@ -699,7 +702,7 @@ Launch options:
 
 Notes:
 - Local and HPC environments can be different. You only need the `DE_calling` outputs locally; raw FASTQ and BAM data are not required for the Explorer.
-- The Explorer can run on an HPC compute node and be reached through SSH port forwarding, but scheduler allocation and tunneling are site-specific. Copying `DE_calling` to a workstation and using `environment.explorer.yml` is the default supported workflow.
+- The command-line Explorer can run on an HPC compute node and be reached through SSH port forwarding. Scheduler allocation and tunneling are site-specific.
 
 Step 12 YAML mini-templates:
 

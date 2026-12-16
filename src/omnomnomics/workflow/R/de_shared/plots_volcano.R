@@ -3,9 +3,14 @@ build_volcano_data <- function(tbl, alpha = 0.05, lfc_cutoff = 1) {
   if (!all(required_cols %in% colnames(tbl))) {
     return(NULL)
   }
-  out <- tbl
-  out$padj[is.na(out$padj)] <- 1
-  out$log2FoldChange[is.na(out$log2FoldChange)] <- 0
+  padj <- tbl$padj
+  lfc <- tbl$log2FoldChange
+  if (!is.numeric(padj)) padj <- suppressWarnings(as.numeric(as.character(padj)))
+  if (!is.numeric(lfc)) lfc <- suppressWarnings(as.numeric(as.character(lfc)))
+  valid <- is.finite(lfc) & is.finite(padj) & padj >= 0 & padj <= 1
+  out <- tbl[valid, , drop = FALSE]
+  out$padj <- padj[valid]
+  out$log2FoldChange <- lfc[valid]
   out$neglog10padj <- -log10(pmax(out$padj, .Machine$double.xmin))
   out$is_sig <- out$padj <= alpha & abs(out$log2FoldChange) >= lfc_cutoff
   out

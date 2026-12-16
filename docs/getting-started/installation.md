@@ -82,6 +82,38 @@ versions. Omnomnomics does not require a `conda` executable for rule execution;
 the environment is created and activated with Micromamba before the controller
 is submitted.
 
+## CollecTRI reference data
+
+The locked main-environment installer prepares the pinned human and mouse
+CollecTRI snapshots. After an editable install or an incomplete download, the
+Omnomnomics CLI prepares missing snapshots on the submitting machine when
+the run requests differential analysis with the decoupleR TF network enabled.
+The files are downloaded from OmniPath and verified with SHA-256 before they
+enter the cache. DE jobs read the local
+snapshot for their organism. No OmniPath connection is needed for CollecTRI
+on the worker. The R log records the source, checksum and complex handling.
+
+For offline sites, prepare the references on a machine that can reach OmniPath
+and place the cache on a filesystem readable by the controller and workers.
+The default is `$XDG_DATA_HOME/omnomnomics/collectri` or
+`~/.local/share/omnomnomics/collectri`. Set `OMNOMNOMICS_COLLECTRI_DIR` to use
+a different location. The same command accepts `--source-directory` with
+official `interactions_collectri_9606.tsv.gz` and
+`interactions_collectri_10090.tsv.gz` files copied from a connected machine.
+
+```bash
+omnomnomics collectri install
+```
+
+These are static TF-target snapshots, with CollecTRI evidence and the existing
+decoupleR ULM scoring. The separate online TF–miRNA table is outside their
+scope. The snapshots use OmniPath's academic data terms. Each contributing
+resource retains its own terms. Set `enrichment.decoupler.run_tf_network` to
+`false` in the DE configuration if the network is unsuitable for your use.
+If the reference is unavailable, the run reports the problem and skips
+TF activity. Other enrichment results can still be generated.
+[OmniPath resource licences](https://omnipathdb.org/info#collectri).
+
 ## Optional companion environments
 
 Default narrow ATAC/ChIP analysis uses IDR. Install its isolated helper
@@ -106,8 +138,9 @@ above instead of the named-environment helpers.
 
 ## Differential Explorer only
 
-For local inspection of completed differential-analysis outputs without the HPC
-toolchain:
+For a standalone macOS, Windows or Linux viewer, see the
+[desktop downloads](../guides/differential-explorer.md#standalone-desktop-download).
+For a command-line installation of the viewer, use the lightweight environment:
 
 ```bash
 micromamba env create -f environment.explorer.yml

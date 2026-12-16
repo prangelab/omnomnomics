@@ -1,11 +1,16 @@
 source("global.R", local = TRUE)
 
+asset_prefix <- getOption("omnomnomics.asset.prefix", "")
 app_ui <- shiny::fluidPage(
   title = "omnomnomics Differential Explorer",
   shiny::tags$head(
-    shiny::tags$link(rel = "stylesheet", type = "text/css", href = "explorer.css"),
-    shiny::tags$script(src = "explorer.js")
+    shiny::tags$link(rel = "stylesheet", type = "text/css", href = paste0(asset_prefix, "explorer.css")),
+    shiny::tags$script(src = paste0(asset_prefix, "explorer.js"))
   ),
+  if (!is.null(getOption("omnomnomics.desktop.index"))) {
+    shiny::tags$div(id = "explorer-disconnected", role = "alert", hidden = NA,
+      "The local session ended. Use Open Project to reopen the project.")
+  },
   shiny::tags$div(
     class = "explorer-shell",
     shiny::tags$header(
@@ -74,7 +79,7 @@ app_server <- function(input, output, session) {
   plot_settings <- mod_settings_server("settings", loader$metadata)
   selector <- mod_analysis_selector_server("analysis_selector", loader$project_index)
   de_table <- mod_de_table_server("de_table", selector$selected_contrast)
-  volcano <- mod_volcano_server("volcano", selector$selected_contrast, de_table$filtered_table)
+  volcano <- mod_volcano_server("volcano", selector$selected_contrast, de_table$de_table)
   heatmap <- mod_heatmap_server("heatmap", loader$project_index, selector$selected_contrast, de_table$filtered_table, loader$metadata, plot_settings)
   boxplots <- mod_boxplots_server("boxplots", loader$project_index, selector$selected_contrast, de_table$filtered_table, loader$metadata, plot_settings)
   qc <- mod_qc_server("qc", loader$project_index, loader$metadata, plot_settings)

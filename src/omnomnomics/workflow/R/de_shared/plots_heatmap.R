@@ -29,7 +29,7 @@ strip_id_version <- function(x) {
   sub("\\..*$", "", as.character(x))
 }
 
-resolve_heatmap_genes <- function(tbl, vst_mat, top_n = 50) {
+resolve_heatmap_genes <- function(tbl, vst_mat, top_n = 50, include_singleton = FALSE) {
   if (is.null(tbl) || !nrow(tbl) || is.null(vst_mat) || !nrow(vst_mat)) {
     return(character(0))
   }
@@ -42,30 +42,28 @@ resolve_heatmap_genes <- function(tbl, vst_mat, top_n = 50) {
 
   vst_ids <- rownames(vst_mat)
   vst_ids_nover <- strip_id_version(vst_ids)
+  singleton <- character(0)
 
   for (one_col in candidate_cols) {
     vals <- unique(as.character(tbl[[one_col]]))
     vals <- vals[!is.na(vals) & nzchar(vals)]
-    vals <- utils::head(vals, top_n * 4)
     if (!length(vals)) {
       next
     }
 
-    direct <- vals[vals %in% vst_ids]
-    if (length(direct) >= 2) {
-      return(utils::head(unique(direct), top_n))
-    }
-
-    vals_nover <- strip_id_version(vals)
-    idx <- match(vals_nover, vst_ids_nover)
-    mapped <- vst_ids[stats::na.omit(idx)]
-    mapped <- unique(mapped)
+    idx <- match(vals, vst_ids)
+    missing <- is.na(idx)
+    idx[missing] <- match(strip_id_version(vals[missing]), vst_ids_nover)
+    mapped <- unique(vst_ids[idx[!is.na(idx)]])
     if (length(mapped) >= 2) {
       return(utils::head(mapped, top_n))
     }
+    if (include_singleton && !length(singleton)) {
+      singleton <- mapped
+    }
   }
 
-  character(0)
+  singleton
 }
 
 resolve_gene_display_labels <- function(tbl, vst_ids) {
@@ -97,15 +95,11 @@ resolve_gene_display_labels <- function(tbl, vst_ids) {
 
       id_map <- stats::setNames(work_tbl$.symbol, work_tbl$.id)
       nover_map <- stats::setNames(work_tbl$.symbol, strip_id_version(work_tbl$.id))
-      for (gid in vst_ids) {
-        sym <- id_map[[gid]]
-        if (is.null(sym) || is.na(sym) || !nzchar(sym)) {
-          sym <- nover_map[[strip_id_version(gid)]]
-        }
-        if (!is.null(sym) && !is.na(sym) && nzchar(sym)) {
-          labels[[gid]] <- sym
-        }
-      }
+      symbols <- unname(id_map[vst_ids])
+      missing <- is.na(symbols) | !nzchar(symbols)
+      symbols[missing] <- unname(nover_map[strip_id_version(vst_ids[missing])])
+      matched <- !is.na(symbols) & nzchar(symbols)
+      labels[matched] <- symbols[matched]
       return(labels)
     }
   }

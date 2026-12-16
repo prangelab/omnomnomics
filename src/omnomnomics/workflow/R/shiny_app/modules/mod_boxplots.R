@@ -2,257 +2,201 @@ mod_boxplots_ui <- function(id) {
   ns <- shiny::NS(id)
   shiny::tagList(
     shiny::h3("Feature Boxplots"),
+    shiny::p("Features come from the filtered DE Table."),
     shiny::fluidRow(
-      shiny::column(3, shiny::numericInput(ns("top_n"), "Top features", value = 10, min = 1, step = 1)),
-      shiny::column(3, shiny::radioButtons(ns("gene_mode"), "Feature source", choices = c("Top N" = "top_n", "Custom feature" = "custom"), selected = "top_n", inline = TRUE)),
-      shiny::column(3, shiny::selectInput(ns("group_col"), "Group column", choices = character(0))),
-      shiny::column(3, shiny::downloadButton(ns("download_boxplot"), "Download Boxplot PDF"))
+      shiny::column(4, shiny::radioButtons(ns("gene_mode"), "Feature source",
+        choices = c("Top N" = "top_n", "Custom features" = "custom"), inline = TRUE)),
+      shiny::column(4, shiny::selectInput(ns("group_col"), "Group column", choices = character(0))),
+      shiny::column(4, shiny::downloadButton(ns("download_boxplot"), "Download Boxplots PDF"))
     ),
+    shiny::conditionalPanel("input.gene_mode === 'top_n'", ns = ns,
+      shiny::fluidRow(
+        shiny::column(4, shiny::numericInput(ns("top_n"), "Top features", value = 10, min = 1, step = 1)),
+        shiny::column(8, shiny::radioButtons(ns("direction"), "Direction",
+          choices = c("All" = "all", "Only up" = "up", "Only down" = "down"), inline = TRUE))
+      )
+    ),
+    shiny::conditionalPanel("input.gene_mode === 'custom'", ns = ns,
+      shiny::selectizeInput(ns("gene_pick"), "Features", choices = character(0), multiple = TRUE,
+        options = list(placeholder = "Search and select features", plugins = list("remove_button")))
+    ),
+    shiny::uiOutput(ns("page_control")),
     shiny::verbatimTextOutput(ns("status")),
-    shiny::selectizeInput(ns("gene_pick"), "Feature", choices = character(0), options = list(placeholder = "Select or search a feature")),
-    shiny::plotOutput(ns("boxplot"), height = "520px")
+    shiny::plotOutput(ns("boxplot"), height = "auto")
   )
 }
 
 mod_boxplots_server <- function(id, project_index, selected_contrast, filtered_table, metadata, plot_settings = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
-    gene_choices_state <- shiny::reactiveVal(list(key = NULL, selected = NULL))
-    observe_group_cols <- shiny::observe({
+    top_n <- explorer_number(input, "top_n", 10, min = 1)
+    vst_matrix <- shiny::reactive(load_vst_matrix(project_index()))
+
+    grouping <- shiny::reactive({
       md <- metadata()
-      if (is.null(md) || !ncol(md)) {
-        shiny::updateSelectInput(session, "group_col", choices = character(0), selected = character(0))
-        return(invisible(NULL))
-      }
-      categorical <- colnames(md)[vapply(md, function(col) {
+      if (is.null(md) || !ncol(md)) return(list(choices = character(0), preferred = character(0)))
+      choices <- colnames(md)[vapply(md, function(col) {
         !is.numeric(col) && length(unique(as.character(col[!is.na(col)]))) >= 2
       }, logical(1))]
-      if (length(categorical) == 0) {
-        categorical <- colnames(md)
-      }
-      selected <- if (is.null(plot_settings)) input$group_col else plot_settings$group_by()
-      if (length(selected) && selected %in% colnames(md)) categorical <- unique(c(selected, categorical))
-      if (!nzchar(selected) || !(selected %in% categorical)) {
-        selected <- categorical[[1]]
-      }
-      shiny::updateSelectInput(session, "group_col", choices = categorical, selected = selected)
-      invisible(NULL)
+      if (!length(choices)) choices <- colnames(md)
+      preferred <- if (is.null(plot_settings)) character(0) else plot_settings$group_by()
+      if (length(preferred) && preferred %in% colnames(md)) choices <- unique(c(preferred, choices))
+      list(choices = choices, preferred = preferred)
     })
 
-    all_gene_ids <- shiny::reactive({
-      project_obj <- project_index()
+    shiny::observeEvent(grouping(), {
+      groups <- grouping()
+      preferred <- intersect(groups$preferred, groups$choices)
+      selected <- head(c(preferred, intersect(input$group_col, groups$choices), groups$choices), 1)
+      shiny::updateSelectInput(session, "group_col", choices = groups$choices, selected = selected)
+    })
+
+    resolve_features <- function(tbl) {
+      vst <- vst_matrix()
+      ids <- resolve_heatmap_genes(tbl, vst, top_n = nrow(tbl), include_singleton = TRUE)
+      labels <- make.unique(unname(resolve_gene_display_labels(tbl, ids)[ids]))
+      stats::setNames(ids, labels)
+    }
+    features <- shiny::reactive(resolve_features(filtered_table()))
+    top_direction <- shiny::reactive({
+      if (identical(input$direction, "up")) return(1L)
+      if (identical(input$direction, "down")) return(-1L)
+      0L
+    })
+
+    shiny::observeEvent(list(input$gene_mode, features()), {
+      if (!identical(input$gene_mode, "custom")) return()
+      choices <- features()
+      shiny::updateSelectizeInput(session, "gene_pick", choices = choices,
+        selected = intersect(input$gene_pick, choices), server = TRUE)
+    })
+
+    selected_features <- shiny::reactive({
+      if (identical(input$gene_mode, "custom")) {
+        choices <- features()
+        return(choices[match(intersect(input$gene_pick, choices), choices)])
+      }
+      direction <- top_direction()
+      if (direction == 0L) return(utils::head(features(), top_n()))
       tbl <- filtered_table()
-      if (is.null(project_obj) || is.null(tbl) || !nrow(tbl)) {
-        return(character(0))
-      }
-      vst_mat <- load_vst_matrix(project_obj)
-      if (is.null(vst_mat) || !nrow(vst_mat)) {
-        return(character(0))
-      }
-      id_col <- if ("gene_id" %in% colnames(tbl)) "gene_id" else colnames(tbl)[[1]]
-      ids <- as.character(tbl[[id_col]])
-      ids <- ids[!is.na(ids) & nzchar(ids)]
-      ids <- unique(ids)
-      intersect(ids, rownames(vst_mat))
+      lfc <- suppressWarnings(as.numeric(tbl[["log2FoldChange"]]))
+      matches <- which(direction * lfc > 0)
+      if (!length(matches)) return(character())
+      utils::head(resolve_features(tbl[matches, , drop = FALSE]), top_n())
     })
-
-    top_gene_ids <- shiny::reactive({
-      project_obj <- project_index()
-      tbl <- filtered_table()
-      if (is.null(tbl) || !nrow(tbl) || is.null(project_obj)) {
-        return(character(0))
-      }
-      vst_mat <- load_vst_matrix(project_obj)
-      if (is.null(vst_mat) || !nrow(vst_mat)) {
-        return(character(0))
-      }
-      resolved <- resolve_heatmap_genes(tbl, vst_mat, top_n = input$top_n)
-      as.character(resolved)
-    })
-
-    gene_choice_map <- shiny::reactive({
-      project_obj <- project_index()
-      tbl <- filtered_table()
-      mode <- if (nzchar(input$gene_mode)) input$gene_mode else "top_n"
-      ids <- if (identical(mode, "custom")) all_gene_ids() else top_gene_ids()
-      if (is.null(project_obj) || is.null(tbl) || !length(ids)) {
-        return(list(choices = character(0), selected = character(0), id_by_label = character(0)))
-      }
-      vst_mat <- load_vst_matrix(project_obj)
-      if (is.null(vst_mat)) {
-        return(list(choices = ids, selected = ids[[1]], id_by_label = stats::setNames(ids, ids)))
-      }
-      labels <- as.character(resolve_gene_display_labels(tbl, ids)[ids])
-      labels[is.na(labels) | !nzchar(labels)] <- ids[is.na(labels) | !nzchar(labels)]
-      display <- make.unique(labels)
-      id_by_label <- stats::setNames(ids, display)
-      list(
-        choices = display,
-        selected = if (length(display)) display[[1]] else character(0),
-        id_by_label = id_by_label
-      )
-    })
-
-    observe_gene_choices <- shiny::observeEvent(gene_choice_map(), {
-      choice_map <- gene_choice_map()
-      choices <- choice_map$choices
-      selected <- isolate(input$gene_pick)
-      state <- gene_choices_state()
-      choices_key <- paste(choices, collapse = "\u001f")
-      if (length(choices) == 0) {
-        if (!is.null(state$key) || (length(selected) > 0 && nzchar(selected))) {
-          shiny::freezeReactiveValue(input, "gene_pick")
-          shiny::updateSelectizeInput(session, "gene_pick", choices = character(0), selected = character(0), server = TRUE)
-          gene_choices_state(list(key = NULL, selected = NULL))
-        }
-        return(invisible(NULL))
-      }
-
-      if (identical(state$key, choices_key) && length(selected) > 0 && nzchar(selected) && (selected %in% choices)) {
-        return(invisible(NULL))
-      }
-
-      if (!(length(selected) > 0 && nzchar(selected) && (selected %in% choices))) {
-        if (!is.null(state$selected) && nzchar(state$selected) && (state$selected %in% choices)) {
-          selected <- state$selected
-        } else {
-          selected <- choices[[1]]
-        }
-      }
-      shiny::freezeReactiveValue(input, "gene_pick")
-      shiny::updateSelectizeInput(session, "gene_pick", choices = choices, selected = selected, server = TRUE)
-      gene_choices_state(list(key = choices_key, selected = selected))
-      invisible(NULL)
-    }, ignoreInit = FALSE)
-
-    observe_gene_pick <- shiny::observeEvent(input$gene_pick, {
-      picked <- input$gene_pick
-      if (!length(picked) || !nzchar(picked)) {
-        return(invisible(NULL))
-      }
-      state <- gene_choices_state()
-      gene_choices_state(list(key = state$key, selected = picked))
-      invisible(NULL)
-    }, ignoreInit = TRUE)
 
     boxplot_df <- shiny::reactive({
-      project_obj <- project_index()
       md <- metadata()
-      choice_map <- gene_choice_map()
-      gene_label <- input$gene_pick
-      if (is.null(choice_map$id_by_label) || !length(choice_map$id_by_label)) {
-        return(NULL)
-      }
-      if (!nzchar(gene_label) || !(gene_label %in% names(choice_map$id_by_label))) {
-        gene_label <- as.character(choice_map$selected)
-      }
-      if (!nzchar(gene_label) || !(gene_label %in% names(choice_map$id_by_label))) {
-        return(NULL)
-      }
-      gene <- as.character(unname(choice_map$id_by_label[[gene_label]]))
-      if (!length(gene) || is.na(gene[[1]]) || !nzchar(gene[[1]])) {
-        return(NULL)
-      }
-      gene <- gene[[1]]
       group_col <- input$group_col
-      if (is.null(project_obj) || is.null(md) || !nzchar(gene) || !nzchar(group_col) || !(group_col %in% colnames(md))) {
-        return(NULL)
-      }
+      picked <- selected_features()
+      if (is.null(md) || !length(picked) || !length(group_col) || !(group_col %in% colnames(md))) return(NULL)
 
-      vst_mat <- load_vst_matrix(project_obj)
-      if (is.null(vst_mat)) {
-        return(NULL)
-      }
-      gene_idx <- match(gene, rownames(vst_mat))
-      if (is.na(gene_idx)) {
-        return(NULL)
-      }
-
+      vst <- vst_matrix()
       sample_col <- if ("sample_id" %in% colnames(md)) "sample_id" else colnames(md)[[1]]
-      sample_ids <- as.character(md[[sample_col]])
-      sample_ids <- sample_ids[nzchar(sample_ids) & !is.na(sample_ids)]
-      sample_ids <- intersect(sample_ids, colnames(vst_mat))
-      if (length(sample_ids) < 2) {
-        return(NULL)
-      }
-
-      md_idx <- match(sample_ids, as.character(md[[sample_col]]))
-      expr <- tryCatch(
-        as.numeric(vst_mat[gene_idx, sample_ids, drop = TRUE]),
-        error = function(e) NULL
+      sample_ids <- intersect(as.character(md[[sample_col]]), colnames(vst))
+      groups <- as.character(md[[group_col]][match(sample_ids, md[[sample_col]])])
+      valid <- !is.na(groups) & nzchar(groups)
+      sample_ids <- sample_ids[valid]
+      groups <- groups[valid]
+      if (length(sample_ids) < 2L) return(NULL)
+      labels <- names(picked)
+      data.frame(
+        expression = as.vector(t(vst[unname(picked), sample_ids, drop = FALSE])),
+        group = rep(groups, times = length(picked)),
+        gene_label = factor(rep(labels, each = length(sample_ids)), levels = labels)
       )
-      if (is.null(expr) || length(expr) != length(sample_ids)) {
-        return(NULL)
-      }
-      plot_df <- data.frame(
-        sample_id = sample_ids,
-        expression = expr,
-        group = as.character(md[[group_col]][md_idx]),
-        gene_label = if (nzchar(gene_label)) gene_label else gene,
-        stringsAsFactors = FALSE
-      )
-      plot_df <- plot_df[!is.na(plot_df$group) & nzchar(plot_df$group), , drop = FALSE]
-      if (nrow(plot_df) < 2) {
-        return(NULL)
-      }
-      plot_df
     })
 
-    make_boxplot <- function(df, gene_label, group_col) {
+    make_boxplot <- function(df) {
+      group_col <- input$group_col
+      title_color <- if (is.null(plot_settings)) "#000000" else plot_settings$boxplot_title_color()
       p <- ggplot2::ggplot(df, ggplot2::aes(x = group, y = expression, color = group)) +
         ggplot2::geom_boxplot(outlier.shape = NA) +
         ggplot2::geom_jitter(width = 0.15, size = 2, alpha = 0.8) +
+        ggplot2::facet_wrap(ggplot2::vars(gene_label), ncol = 3, scales = "free_y") +
         ggplot2::xlab(group_col) +
         ggplot2::ylab("VST abundance") +
-        ggplot2::ggtitle(gene_label) +
         ggplot2::theme_light() +
-        ggplot2::theme(panel.grid = ggplot2::element_blank(), legend.position = "none")
+        ggplot2::theme(panel.grid = ggplot2::element_blank(), legend.position = "none",
+          strip.background = ggplot2::element_rect(fill = "#EDF2F5", colour = "#CBD7DF"),
+          strip.text = ggplot2::element_text(colour = title_color))
       if (!is.null(plot_settings)) {
         p <- p + ggplot2::scale_color_manual(values = plot_settings$colors_for(df$group, group_col))
       }
       p
     }
 
-    output$status <- shiny::renderText({
+    features_per_page <- 12L
+    page_count <- shiny::reactive(ceiling(length(selected_features()) / features_per_page))
+    output$page_control <- shiny::renderUI({
+      count <- page_count()
+      if (count < 2L) return(NULL)
+      shiny::selectInput(session$ns("page"), "Grid page", choices = seq_len(count), selectize = FALSE)
+    })
+    current_page <- shiny::reactive({
+      page <- as.integer(input$page)
+      if (length(page) != 1L || is.na(page) || page < 1L || page > page_count()) 1L else page
+    })
+    displayed_boxplots <- shiny::reactive({
       df <- boxplot_df()
-      if (is.null(df)) {
-        return("Boxplot unavailable for the current selection. Check that qc/vst_matrix.tsv exists and metadata sample IDs overlap VST column names.")
-      }
-      paste0("Rendering ", nrow(df), " samples across ", length(unique(df$group)), " groups.")
+      if (is.null(df)) return(NULL)
+      start <- (current_page() - 1L) * features_per_page + 1L
+      stop <- min(start + features_per_page - 1L, nlevels(df$gene_label))
+      labels <- levels(df$gene_label)[seq.int(start, stop)]
+      droplevels(df[df$gene_label %in% labels, , drop = FALSE])
     })
 
-    output$boxplot <- shiny::renderPlot({
+    output$status <- shiny::renderText({
+      if (identical(input$gene_mode, "custom") && !length(selected_features())) {
+        return("Select one or more features from the filtered DE Table.")
+      }
+      if (top_direction() != 0L && !length(selected_features())) {
+        if (!("log2FoldChange" %in% names(filtered_table()))) {
+          return("Direction filtering requires log2FoldChange in the DE Table.")
+        }
+        direction <- if (top_direction() > 0L) "upregulated" else "downregulated"
+        return(paste("No", direction, "features match the current DE Table filters and VST matrix."))
+      }
       df <- boxplot_df()
-      shiny::req(df)
-      p <- make_boxplot(df, unique(df$gene_label)[[1]], input$group_col)
-      p
+      if (is.null(df)) {
+        return("Boxplots unavailable. Check the DE Table filters, VST matrix and sample grouping.")
+      }
+      count <- nlevels(df$gene_label)
+      status <- paste0(count, if (count == 1L) " feature" else " features", " across ",
+        nrow(df) / count, " samples and ", length(unique(df$group)), " groups.")
+      if (page_count() > 1L) {
+        status <- paste0(status, " Showing grid page ", current_page(), " of ", page_count(), ".")
+      }
+      status
     })
+
+    plot_height <- function() max(360, ceiling(nlevels(displayed_boxplots()$gene_label) / 3) * 260)
+    output$boxplot <- shiny::renderPlot({
+      df <- displayed_boxplots()
+      shiny::req(df)
+      make_boxplot(df)
+    }, height = plot_height)
 
     output$download_boxplot <- shiny::downloadHandler(
       filename = function() {
         contrast_obj <- selected_contrast()
-        contrast_label <- if (is.null(contrast_obj) || nrow(contrast_obj) == 0) "contrast" else as.character(contrast_obj$contrast_id[[1]])
-        gene <- if (nzchar(input$gene_pick)) input$gene_pick else "feature"
-        paste0(contrast_label, ".", gene, ".boxplot.shiny.pdf")
-        },
+        contrast_label <- if (is.null(contrast_obj) || !nrow(contrast_obj)) "contrast" else contrast_obj$contrast_id[[1]]
+        paste0(contrast_label, ".boxplots.shiny.pdf")
+      },
       content = function(file) {
         df <- boxplot_df()
+        grDevices::pdf(file, width = 10, height = 8)
+        on.exit(grDevices::dev.off(), add = TRUE)
         if (is.null(df)) {
-          grDevices::pdf(file, width = 7, height = 5)
           graphics::plot.new()
           graphics::text(0.5, 0.5, "No boxplot data available.")
-          grDevices::dev.off()
           return(invisible(NULL))
         }
-        p <- make_boxplot(df, unique(df$gene_label)[[1]], input$group_col)
-        ggplot2::ggsave(file, p, width = 7, height = 5)
-        invisible(NULL)
+        labels <- levels(df$gene_label)
+        pages <- split(labels, (seq_along(labels) - 1L) %/% 9L)
+        for (page in pages) {
+          print(make_boxplot(df[df$gene_label %in% page, , drop = FALSE]))
+        }
       }
     )
-
-    session$onSessionEnded(function() {
-      observe_group_cols$destroy()
-      observe_gene_choices$destroy()
-      observe_gene_pick$destroy()
-    })
   })
 }

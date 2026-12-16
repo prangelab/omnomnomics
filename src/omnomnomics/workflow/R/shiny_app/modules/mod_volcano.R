@@ -12,8 +12,10 @@ mod_volcano_ui <- function(id) {
   )
 }
 
-mod_volcano_server <- function(id, selected_contrast, filtered_table) {
+mod_volcano_server <- function(id, selected_contrast, de_table) {
   shiny::moduleServer(id, function(input, output, session) {
+    alpha <- explorer_number(input, "alpha", 0.05, min = 0, max = 1)
+    lfc_cutoff <- explorer_number(input, "lfc_cutoff", 1, min = 0)
     volcano_plot_obj <- shiny::reactive({
       contrast_obj <- selected_contrast()
       if (is.null(contrast_obj) || nrow(contrast_obj) == 0) {
@@ -27,13 +29,11 @@ mod_volcano_server <- function(id, selected_contrast, filtered_table) {
         existing_pdf <- file.path(contrast_dir, paste0(contrast_id, ".volcano_plot.pdf"))
       }
 
-      tbl <- filtered_table()
-      if (is.null(tbl) || !nrow(tbl)) {
-        return(list(plot = NULL, source = if (file.exists(existing_pdf)) existing_pdf else NA_character_))
-      }
-      vdf <- build_volcano_data(tbl, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff)
-      p <- plot_volcano(vdf, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff)
-      list(plot = p, source = if (file.exists(existing_pdf)) existing_pdf else NA_character_)
+      tbl <- de_table()
+      vdf <- build_volcano_data(tbl, alpha = alpha(), lfc_cutoff = lfc_cutoff())
+      p <- plot_volcano(vdf, alpha = alpha(), lfc_cutoff = lfc_cutoff())
+      list(plot = p, total = NROW(tbl), plotted = NROW(vdf),
+           source = if (file.exists(existing_pdf)) existing_pdf else NA_character_)
     })
 
     output$status <- shiny::renderText({
@@ -41,11 +41,12 @@ mod_volcano_server <- function(id, selected_contrast, filtered_table) {
       if (is.null(vp)) {
         return("Select a contrast to view volcano outputs.")
       }
-      if (!is.na(vp$source) && nzchar(vp$source)) {
-        paste0("Rendered from table filters. Existing exported PDF: ", vp$source)
-      } else {
-        "Rendered from table filters. No existing volcano PDF detected for this contrast."
+      status <- sprintf("Showing %d of %d features in the contrast.", vp$plotted, vp$total)
+      if (vp$plotted < vp$total) {
+        status <- paste(status, "Some features lack a valid log2 fold change or adjusted P-value.")
       }
+      if (!is.na(vp$source)) status <- paste(status, "Existing exported PDF:", vp$source)
+      status
     })
 
     output$volcano_plot <- shiny::renderPlot({

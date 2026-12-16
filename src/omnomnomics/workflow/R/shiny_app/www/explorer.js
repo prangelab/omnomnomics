@@ -31,4 +31,9 @@
   });
 
   Shiny.inputBindings.register(colorBinding, 'omnomnomics.groupColor');
+
+  $(document).on('shiny:disconnected shiny:connected', function (event) {
+    var status = document.getElementById('explorer-disconnected');
+    if (status) status.hidden = event.type === 'shiny:connected';
+  });
 })();

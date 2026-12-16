@@ -33,10 +33,14 @@ filter_de_table <- function(tbl, padj_max = 1, lfc_min = 0, base_mean_min = 0, g
     keep <- keep & !is.na(tbl$baseMean) & tbl$baseMean >= as.numeric(base_mean_min)
   }
 
-  query <- trimws(as.character(gene_query))
+  query <- if (length(gene_query)) trimws(as.character(gene_query)) else ""
   if (nzchar(query)) {
     gene_col <- detect_gene_column(tbl)
-    query_idx <- grepl(query, as.character(tbl[[gene_col]]), ignore.case = TRUE, fixed = FALSE)
+    values <- as.character(tbl[[gene_col]])
+    query_idx <- tryCatch(
+      suppressWarnings(grepl(query, values, ignore.case = TRUE)),
+      error = function(e) grepl(tolower(query), tolower(values), fixed = TRUE)
+    )
     keep <- keep & query_idx
   }
   tbl[keep, , drop = FALSE]

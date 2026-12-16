@@ -44,3 +44,8 @@ fi
 if [[ "$component" == main || "$component" == explorer ]]; then
   "$prefix/bin/python" -m pip check
 fi
+if [[ "$component" == main ]]; then
+  if ! PYTHONPATH="$repo/src" "$prefix/bin/python" -m omnomnomics.collectri install; then
+    printf 'CollecTRI references can be cached later with omnomnomics collectri install.\n' >&2
+  fi
+fi

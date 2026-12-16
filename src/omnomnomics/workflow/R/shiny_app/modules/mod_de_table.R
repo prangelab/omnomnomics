@@ -21,6 +21,9 @@ mod_de_table_ui <- function(id) {
 
 mod_de_table_server <- function(id, selected_contrast) {
   shiny::moduleServer(id, function(input, output, session) {
+    padj_max <- explorer_number(input, "padj_max", 0.05, min = 0, max = 1)
+    lfc_min <- explorer_number(input, "lfc_min", 1, min = 0)
+    base_mean_min <- explorer_number(input, "base_mean_min", 0, min = 0)
     current_de_table <- shiny::reactive({
       contrast_obj <- selected_contrast()
       if (is.null(contrast_obj) || nrow(contrast_obj) == 0) {
@@ -40,9 +43,9 @@ mod_de_table_server <- function(id, selected_contrast) {
       }
       filter_de_table(
         tbl = tbl,
-        padj_max = input$padj_max,
-        lfc_min = input$lfc_min,
-        base_mean_min = input$base_mean_min,
+        padj_max = padj_max(),
+        lfc_min = lfc_min(),
+        base_mean_min = base_mean_min(),
         gene_query = input$gene_query
       )
     })
@@ -59,7 +62,7 @@ mod_de_table_server <- function(id, selected_contrast) {
     output$summary_tbl <- shiny::renderTable({
       tbl <- filtered_table()
       shiny::req(tbl)
-      summarize_contrast(tbl, alpha = input$padj_max, lfc_cutoff = input$lfc_min)
+      summarize_contrast(tbl, alpha = padj_max(), lfc_cutoff = lfc_min())
     })
 
     output$filtered_tbl <- shiny::renderTable({

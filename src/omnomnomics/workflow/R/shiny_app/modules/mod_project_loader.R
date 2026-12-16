@@ -1,8 +1,12 @@
 mod_project_loader_ui <- function(id) {
   ns <- shiny::NS(id)
-  default_root <- Sys.getenv("OMNOMNOMICS_DE_APP_PROJECT", unset = "")
-  if (!nzchar(default_root)) {
-    default_root <- getwd()
+  if (!is.null(getOption("omnomnomics.desktop.index"))) {
+    return(shiny::tagList(shiny::h3("Project"), shiny::verbatimTextOutput(ns("status"))))
+  }
+  default_root <- getOption("omnomnomics.project.default")
+  if (is.null(default_root)) {
+    default_root <- Sys.getenv("OMNOMNOMICS_DE_APP_PROJECT", unset = "")
+    if (!nzchar(default_root)) default_root <- getwd()
   }
   shiny::tagList(
     shiny::h3("Project"),
@@ -19,10 +23,12 @@ mod_project_loader_ui <- function(id) {
 
 mod_project_loader_server <- function(id) {
   shiny::moduleServer(id, function(input, output, session) {
-    project_index <- shiny::reactiveVal(NULL)
-    status_text <- shiny::reactiveVal("No project loaded.")
+    desktop <- getOption("omnomnomics.desktop.index")
+    project_index <- shiny::reactiveVal(desktop)
+    status_text <- shiny::reactiveVal(if (is.null(desktop)) "No project loaded." else desktop$de_root)
 
     observe_load <- shiny::observeEvent(input$load, {
+      if (!is.null(desktop)) return(invisible(NULL))
       selected_root <- trimws(as.character(input$de_root))
       if (!nzchar(selected_root)) {
         status_text("Please enter a DE_calling directory.")
@@ -80,6 +86,7 @@ mod_project_loader_server <- function(id) {
     })
 
     auto_load_once <- shiny::observe({
+      if (!is.null(desktop)) return(invisible(NULL))
       selected_root <- trimws(as.character(input$de_root))
       if (!nzchar(selected_root)) {
         return(invisible(NULL))

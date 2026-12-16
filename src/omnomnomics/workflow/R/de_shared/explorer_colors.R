@@ -4,7 +4,7 @@ explorer_palette_presets <- list(
   muted = c("#4878A8", "#D08A52", "#6C9A77", "#B26879", "#8A78A8", "#8F8877", "#83ADB5", "#B5A45A")
 )
 
-explorer_palette <- function(n, preset = "coastal", start = "#175A81", end = "#DA845C") {
+explorer_palette <- function(n, preset = "coastal", start = "#175A81", end = "#DA845C", offset = 0L) {
   if (n < 1) {
     return(character(0))
   }
@@ -14,10 +14,15 @@ explorer_palette <- function(n, preset = "coastal", start = "#175A81", end = "#D
     }
     return(grDevices::colorRampPalette(c(start, end))(n))
   }
-  colors <- explorer_palette_presets[[preset]]
-  if (is.null(colors)) {
-    colors <- explorer_palette_presets$coastal
+  presets <- names(explorer_palette_presets)
+  index <- match(preset, presets, nomatch = 1L) - 1L
+  if (offset > 0L) {
+    # Space the starting hues between columns and the colours within each column.
+    hue <- (index * 45 + offset * 137.508 + (seq_len(n) - 1L) * 360 / max(n, 3L)) %% 360
+    lightness <- c(55, 65, 48)[1L + (offset - 1L) %% 3L]
+    return(grDevices::hcl(hue, c = 65, l = lightness))
   }
+  colors <- explorer_palette_presets[[index + 1L]]
   if (n <= length(colors)) colors[seq_len(n)] else grDevices::colorRampPalette(colors)(n)
 }
 

@@ -29,12 +29,12 @@ find_contrast_de_table <- function(contrast_dir, contrast_label) {
 
 resolve_de_root <- function(path_value) {
   root <- normalize_existing_dir(path_value, "Input directory")
-  if (basename(root) == "DE_calling") {
-    return(root)
+  if (basename(root) == "DE_calling" || basename(path_value) == "DE_calling") {
+    return(if (basename(root) == "DE_calling") root else path.expand(path_value))
   }
   nested <- file.path(root, "DE_calling")
   if (dir.exists(nested)) {
-    return(normalizePath(nested, winslash = "/", mustWork = FALSE))
+    return(nested)
   }
   stop(
     "Could not resolve DE_calling directory from input: ", root,
@@ -115,6 +115,9 @@ index_contrasts <- function(analysis_dir) {
   }
 
   contrast_labels <- sort(unique(contrast_labels))
+  if (any(contrast_labels != basename(contrast_labels) | contrast_labels %in% c(".", ".."))) {
+    stop("Contrast labels must be directory names within the analysis directory.")
+  }
   rows <- lapply(contrast_labels, function(label) {
     contrast_dir <- file.path(analysis_dir, label)
     de_table <- find_contrast_de_table(contrast_dir, label)
@@ -134,7 +137,7 @@ index_contrasts <- function(analysis_dir) {
     if (!is.null(manifest_tbl) && "contrast_label" %in% colnames(manifest_tbl)) {
       manifest_idx <- match(label, as.character(manifest_tbl$contrast_label))
       if (!is.na(manifest_idx)) {
-        for (column in setdiff(colnames(manifest_tbl), "contrast_label")) {
+        for (column in setdiff(colnames(manifest_tbl), c("contrast_label", names(row)))) {
           row[[column]] <- manifest_tbl[[column]][[manifest_idx]]
         }
       }

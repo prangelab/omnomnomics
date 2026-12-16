@@ -1,0 +1,5 @@
+roots <- c("shiny", "ggplot2", "pheatmap")
+db <- installed.packages()
+dependencies <- tools::package_dependencies(roots, db = db, recursive = TRUE)
+packages <- c(roots, unlist(dependencies, use.names = FALSE), rownames(db)[which(db[, "Priority"] == "base")])
+cat(sort(setdiff(unique(packages), "tcltk")), sep = "\n")

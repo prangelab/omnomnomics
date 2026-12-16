@@ -33,6 +33,7 @@ from datetime import date, datetime
 
 from omnomnomics import __version__, monitor, rna_quant
 from omnomnomics.de_app import main as de_app_main
+from omnomnomics import collectri
 from omnomnomics.de_config import DEConfigError, resolve_de_config
 from omnomnomics.genomes import genomes_main
 from omnomnomics.helpers import create_track_color_table_main, display_track_color_table_main
@@ -208,6 +209,7 @@ Utility commands:
   omnomnomics monitor                   Monitor latest run log
   omnomnomics de-app                    Launch the Differential Explorer
   omnomnomics genomes ...               Genome helper subcommands
+  omnomnomics collectri install         Cache the pinned TF network references
   omnomnomics create-track-color-table  Build custom track color table
   omnomnomics display-track-color-table Preview an existing track color table
 
@@ -1520,6 +1522,9 @@ def main():
         assay = sys.argv[1].lower()
         forwarded_argv = list(sys.argv[2:])
 
+    if len(sys.argv) > 1 and sys.argv[1] == "collectri":
+        collectri.main(sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "genomes":
         genomes_main(sys.argv[2:], WORKFLOW_ROOT, DEFAULT_WORKFLOW_CONFIG, DEFAULT_SITE_CONFIG)
         return
@@ -2271,6 +2276,16 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         if not dry_run:
             rna_quant.write_json(root / "run_configs/rna_quant.project.json", {"method": "salmon", "schema": 1})
 
+    collectri_references = {}
+    decoupler_configs = [item["enrichment"]["decoupler"] for item in resolved_de_configs]
+    if not dry_run and any(item["enabled"] and item["run_tf_network"] for item in decoupler_configs):
+        for species in collectri.SNAPSHOTS:
+            try:
+                collectri_references[species] = collectri.install_reference(species)
+            except (OSError, ValueError) as exc:
+                print(f"CollecTRI {species} reference unavailable: {exc}. "
+                      "Run `omnomnomics collectri install` to cache it before submitting DE.", file=sys.stderr)
+
     #setting up runtime parameters (my_cores and max_time commented out for now.)
     the_mem, the_heap_init = setup_runtime_parameters(num_pairs, experiment_dir, local_budget)
 
@@ -2351,6 +2366,7 @@ def run_assay(assay, args, config, experiment_dir, site_config_file, local_budge
         'DE_CONFIG_FILES': de_config_file_paths,
         'DE_CONFIG_RESOLVED_FILES': resolved_de_config_paths,
         'DE_CONFIG_RESOLVED_LIST_JSON': json.dumps(resolved_de_configs, sort_keys=True) if resolved_de_configs else "[]",
+        'COLLECTRI_REFERENCES': collectri_references,
         'MYMETADATA': metadata,
         'DERIVED_METADATA_FILE': derived_metadata_path,
         'EXPERIMENT_METADATA_FILE': experiment_metadata_path,

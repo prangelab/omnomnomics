@@ -50,13 +50,15 @@ read_enrichment_tables <- function(contrast_dir) {
   if (dir.exists(dc_dir)) {
     dc_files <- list.files(dc_dir, pattern = "\\.tsv$", full.names = TRUE)
     dc_rows <- lapply(dc_files, function(one_file) {
-      tab <- tryCatch(utils::read.delim(one_file, stringsAsFactors = FALSE, check.names = FALSE), error = function(e) NULL)
+      tab <- tryCatch(utils::read.delim(one_file, colClasses = "character", check.names = FALSE), error = function(e) NULL)
       if (is.null(tab) || !nrow(tab)) {
         return(NULL)
       }
       if (!all(c("source", "score") %in% colnames(tab))) {
         return(NULL)
       }
+      result_columns <- setdiff(names(tab), c("source", "condition"))
+      tab[result_columns] <- lapply(tab[result_columns], utils::type.convert, as.is = TRUE)
       tab$source_file <- basename(one_file)
       tab
     })
@@ -127,20 +129,43 @@ plot_decoupler_top <- function(dc_tbl, top_n = 20) {
     return(NULL)
   }
   df <- dc_tbl
+  df$source <- as.character(df$source)
   df$score <- suppressWarnings(as.numeric(df$score))
-  df <- df[is.finite(df$score), , drop = FALSE]
+  df <- df[is.finite(df$score) & !is.na(df$source) & nzchar(df$source), , drop = FALSE]
   if (!nrow(df)) {
     return(NULL)
   }
   df <- df[order(abs(df$score), decreasing = TRUE), , drop = FALSE]
+  df <- df[!duplicated(df$source), , drop = FALSE]
   df <- utils::head(df, top_n)
-  df$source <- as.character(df$source)
-  df$source <- factor(df$source, levels = rev(unique(df$source)))
-  ggplot2::ggplot(df, ggplot2::aes(x = source, y = score, fill = source_file)) +
-    ggplot2::geom_col() +
+  df <- df[order(df$score), , drop = FALSE]
+  df$source <- factor(df$source, levels = df$source)
+  colors <- RColorBrewer::brewer.pal(11, "RdBu")
+  ggplot2::ggplot(df, ggplot2::aes(x = source, y = score, fill = score)) +
+    ggplot2::geom_col(color = "black") +
     ggplot2::coord_flip() +
+    ggplot2::scale_fill_gradient2(name = "Activity score", low = colors[[10L]],
+                                 mid = "whitesmoke", high = colors[[2L]], midpoint = 0) +
     ggplot2::theme_light() +
     ggplot2::theme(panel.grid = ggplot2::element_blank()) +
     ggplot2::xlab(NULL) +
-    ggplot2::ylab("Activity score")
+    ggplot2::ylab("Contrast activity score")
+}
+
+decoupler_sample_matrix <- function(dc_tbl, top_n = 20) {
+  if (!all(c("source", "condition", "score") %in% names(dc_tbl))) return(NULL)
+  regulators <- as.character(dc_tbl$source)
+  samples <- as.character(dc_tbl$condition)
+  scores <- suppressWarnings(as.numeric(dc_tbl$score))
+  keep <- !is.na(regulators) & nzchar(regulators) & !is.na(samples) & nzchar(samples) & is.finite(scores)
+  if (!any(keep)) return(NULL)
+  mat <- tapply(scores[keep], list(regulators[keep], samples[keep]), function(values) {
+    # Conflicting scores for the same regulator and sample are left missing.
+    if (length(unique(values)) == 1L) values[[1L]] else NA_real_
+  })
+  mat <- mat[rowSums(!is.na(mat)) > 0, colSums(!is.na(mat)) > 0, drop = FALSE]
+  if (!length(mat)) return(NULL)
+  strongest <- apply(abs(mat), 1L, max, na.rm = TRUE)
+  selected <- utils::head(order(strongest, decreasing = TRUE), top_n)
+  mat[selected, , drop = FALSE]
 }

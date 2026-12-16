@@ -1851,6 +1851,9 @@ resolve_factor_coefficient <- function(factor_name, numerator, denominator, avai
 
 __LFC_SHRINK_HELPER__
 
+__COLLECTRI_HELPER__
+get_collectri_network <- collectri_network_loader(jsonlite::fromJSON(__COLLECTRI_REFERENCES__))
+
 shrink_factor_contrast <- function(dds, base_res, factor_name, numerator, denominator, shrink_type) {
   if (!identical(tolower(shrink_type), "apeglm")) {
     return(shrink_lfc(
@@ -2020,7 +2023,10 @@ pkg_versions <- data.frame(
     "sva",
     "msigdbr",
     "decoupleR",
-    "OmnipathR"
+    "OmnipathR",
+    "digest",
+    "jsonlite",
+    "readr"
   ),
   version = c(
     safe_pkg_version("DESeq2"),
@@ -2038,7 +2044,10 @@ pkg_versions <- data.frame(
     safe_pkg_version("sva"),
     safe_pkg_version("msigdbr"),
     safe_pkg_version("decoupleR"),
-    safe_pkg_version("OmnipathR")
+    safe_pkg_version("OmnipathR"),
+    safe_pkg_version("digest"),
+    safe_pkg_version("jsonlite"),
+    safe_pkg_version("readr")
   ),
   stringsAsFactors = FALSE
 )
@@ -2852,12 +2861,11 @@ for (contrast_cfg in contrast_plan) {
       }
     }
 
-    if (decoupler_run_tf_network && nrow(dc_sample_mat) >= 20 && nrow(dc_deg_mat) >= 20 &&
-        "get_collectri" %in% getNamespaceExports("decoupleR")) {
+    if (decoupler_run_tf_network && nrow(dc_sample_mat) >= 20 && nrow(dc_deg_mat) >= 20) {
       tf_net <- tryCatch(
-        decoupleR::get_collectri(organism = species_dc, split_complexes = decoupler_tf_split_complexes),
+        get_collectri_network(species_dc, decoupler_tf_split_complexes),
         error = function(e) {
-          message("get_collectri failed in ", contrast_label, ": ", conditionMessage(e))
+          message("CollecTRI unavailable in ", contrast_label, ": ", conditionMessage(e))
           NULL
         }
       )

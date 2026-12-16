@@ -3,6 +3,26 @@
 The Differential Explorer is a packaged Shiny application for browsing completed
 RNA, peak, gene-body, and genomic-bin differential result trees.
 
+## Standalone desktop download
+
+Download the package for your platform from the [GitHub release assets](https://github.com/prangelab/omnomnomics/releases/latest).
+The packages come with the Explorer runtime. Keep the results on a local disk
+or a mounted drive. Open the project folder containing `DE_calling`, or open
+`DE_calling` directly.
+
+| Platform | Start the Explorer |
+| --- | --- |
+| macOS 13 or later, Apple Silicon | Open the DMG, drag the app to Applications and use **File → Open Project** or drop a project folder into the window. |
+| Windows x64 | Extract the entire ZIP and open **Omnomnomics DE Explorer.cmd**. The unsigned launcher may show a publisher warning. The startup window shows progress until the default browser connects. |
+| Linux x86-64 | Extract the tar.gz with a tool that preserves executable permissions and open **Omnomnomics DE Explorer**. The default browser opens the local viewer. |
+
+PDF and TSV exports use the Mac save dialog or the browser's download
+settings. On Linux and Windows, **Stop Explorer** or closing the last Explorer
+tab ends the local backend. The desktop packages open existing results. To
+generate results, install the [pipeline environment](../getting-started/installation.md).
+
+## Command-line launcher
+
 From the main environment:
 
 ```bash

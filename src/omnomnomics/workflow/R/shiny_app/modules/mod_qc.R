@@ -1,9 +1,13 @@
 mod_qc_ui <- function(id) {
   ns <- shiny::NS(id)
+  metadata_input <- function(input_id) {
+    shiny::selectizeInput(ns(input_id), "Metadata annotations", choices = character(0), multiple = TRUE,
+      options = list(plugins = list("remove_button"), placeholder = "Choose metadata columns"))
+  }
   shiny::tagList(
     shiny::h3("Shared QC"),
     shiny::fluidRow(
-      shiny::column(3, shiny::numericInput(ns("top_n"), "Top variable features", value = 1000, min = 100, step = 100)),
+      shiny::column(3, shiny::numericInput(ns("top_n"), "Top variable features", value = 1000, min = 2, step = 1)),
       shiny::column(3, shiny::selectInput(ns("pc_x"), "X axis", choices = c("PC1", "PC2", "PC3"), selected = "PC1")),
       shiny::column(3, shiny::selectInput(ns("pc_y"), "Y axis", choices = c("PC1", "PC2", "PC3"), selected = "PC2")),
       shiny::column(3, shiny::downloadButton(ns("download_pca"), "Download PCA PDF"))
@@ -12,13 +16,14 @@ mod_qc_ui <- function(id) {
       shiny::column(6, shiny::selectInput(ns("color_by"), "Color by", choices = character(0))),
       shiny::column(6, shiny::selectInput(ns("shape_by"), "Shape by", choices = character(0)))
     ),
-    shiny::selectInput(ns("topvar_annotation_cols"), "TopVar heatmap annotation columns", choices = character(0), multiple = TRUE),
     shiny::verbatimTextOutput(ns("status")),
     shiny::plotOutput(ns("pca_plot"), height = "560px"),
     shiny::h4("Sample Distance Heatmap"),
-    shiny::plotOutput(ns("distance_plot"), height = "620px"),
+    metadata_input("distance_annotation_cols"),
+    shiny::tags$div(class = "explorer-heatmap-scroll", shiny::plotOutput(ns("distance_plot"), height = "auto")),
     shiny::h4("Top Variable Features Heatmap"),
-    shiny::plotOutput(ns("topvar_heatmap"), height = "700px"),
+    metadata_input("topvar_annotation_cols"),
+    shiny::tags$div(class = "explorer-heatmap-scroll", shiny::plotOutput(ns("topvar_heatmap"), height = "auto")),
     shiny::h4("Filtering Summary"),
     shiny::tableOutput(ns("filtering_tbl")),
     shiny::h4("Cook's Global Summary"),
@@ -34,29 +39,56 @@ mod_qc_ui <- function(id) {
 
 mod_qc_server <- function(id, project_index, metadata, plot_settings = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
-    observe_metadata_cols <- shiny::observe({
+    top_n <- explorer_number(input, "top_n", 1000, min = 2)
+    appearance <- if (is.null(plot_settings)) default_heatmap_appearance else plot_settings$heatmap_appearance
+    vst_matrix <- shiny::reactive(load_vst_matrix(project_index()))
+    metadata_choices <- shiny::reactive({
       md <- metadata()
-      if (is.null(md) || !ncol(md)) {
-        shiny::updateSelectInput(session, "color_by", choices = character(0), selected = character(0))
-        shiny::updateSelectInput(session, "shape_by", choices = character(0), selected = character(0))
-        return(invisible(NULL))
-      }
+      if (is.null(md) || !ncol(md)) return(character(0))
       sample_col <- if ("sample_id" %in% colnames(md)) "sample_id" else colnames(md)[[1]]
       choices <- setdiff(colnames(md), sample_col)
-      choices <- choices[vapply(choices, function(one_col) {
+      choices[vapply(choices, function(one_col) {
         vals <- as.character(md[[one_col]])
-        vals <- vals[!is.na(vals) & nzchar(vals)]
-        length(unique(vals)) >= 1
+        any(!is.na(vals) & nzchar(vals))
       }, logical(1))]
+    })
+    observe_metadata_cols <- shiny::observe({
+      choices <- metadata_choices()
       preferred <- if (is.null(plot_settings)) character(0) else plot_settings$group_by()
-      selected_color <- if (length(preferred) && preferred %in% choices) preferred else if (length(choices) > 0) choices[[1]] else character(0)
-            selected_shape <- ""
-            empty_choice <- setNames("", "")
-            shiny::updateSelectInput(session, "color_by", choices = c(empty_choice, choices), selected = selected_color)
-            shiny::updateSelectInput(session, "shape_by", choices = c(empty_choice, choices), selected = selected_shape)
-            shiny::updateSelectInput(session, "topvar_annotation_cols", choices = choices, selected = choices)
-            invisible(NULL)
-        })
+      selected <- head(c(intersect(preferred, choices), choices, ""), 1)
+      options <- c(setNames("", ""), choices)
+      shiny::updateSelectInput(session, "color_by", choices = options, selected = selected)
+      shiny::updateSelectInput(session, "shape_by", choices = options, selected = "")
+    })
+
+    shiny::observeEvent(metadata_choices(), {
+      choices <- metadata_choices()
+      default <- head(intersect(c("de_group", "condition", "sample_type", choices), choices), 1)
+      for (input_id in c("distance_annotation_cols", "topvar_annotation_cols")) {
+        selected <- input[[input_id]]
+        selected <- if (is.null(selected)) default else intersect(selected, choices)
+        shiny::updateSelectizeInput(session, input_id, choices = choices, selected = selected)
+      }
+    })
+
+    annotations_for <- function(selected, samples) {
+      columns <- intersect(selected, metadata_choices())
+      if (!length(columns) || !length(samples)) return(NULL)
+      md <- metadata()
+      sample_col <- if ("sample_id" %in% colnames(md)) "sample_id" else colnames(md)[[1]]
+      annotation <- md[match(samples, as.character(md[[sample_col]])), columns, drop = FALSE]
+      rownames(annotation) <- samples
+      annotation[] <- lapply(annotation, function(values) {
+        missing <- if (is.numeric(values)) !is.finite(values) else !nzchar(trimws(as.character(values)), keepNA = FALSE)
+        replace(values, missing, NA)
+      })
+      annotation <- annotation[vapply(annotation, function(values) any(!is.na(values)), logical(1))]
+      if (ncol(annotation)) annotation else NULL
+    }
+
+    pca_scores <- shiny::reactive({
+      tryCatch(build_pca_scores(vst_matrix(), metadata(), top_n = top_n()), error = identity)
+    })
 
     pca_payload <- shiny::reactive({
       project_obj <- project_index()
@@ -64,11 +96,10 @@ mod_qc_server <- function(id, project_index, metadata, plot_settings = NULL) {
       if (is.null(project_obj) || is.null(md)) {
         return(NULL)
       }
-      vst_mat <- load_vst_matrix(project_obj)
-      if (is.null(vst_mat)) {
-        return(NULL)
+      scores <- pca_scores()
+      if (inherits(scores, "error")) {
+        return(list(scores = NULL, plot = NULL, error = conditionMessage(scores)))
       }
-      scores <- build_pca_scores(vst_mat, md, top_n = input$top_n)
       if (is.null(scores)) {
         return(NULL)
       }
@@ -90,21 +121,21 @@ mod_qc_server <- function(id, project_index, metadata, plot_settings = NULL) {
             list(scores = scores, plot = p, error = "")
         })
 
-    observe_pc_choices <- shiny::observe({
-      payload <- pca_payload()
-      if (is.null(payload) || is.null(payload$scores)) {
+    observe_pc_choices <- shiny::observeEvent(pca_scores(), {
+      scores <- pca_scores()
+      if (inherits(scores, "error") || is.null(scores)) {
         return(invisible(NULL))
       }
-      pc_choices <- grep("^PC[0-9]+$", colnames(payload$scores), value = TRUE)
+      pc_choices <- grep("^PC[0-9]+$", colnames(scores), value = TRUE)
       if (length(pc_choices) < 2) {
         return(invisible(NULL))
       }
       selected_x <- input$pc_x
       selected_y <- input$pc_y
-      if (!nzchar(selected_x) || !(selected_x %in% pc_choices)) {
+      if (!length(selected_x) || !(selected_x %in% pc_choices)) {
         selected_x <- pc_choices[[1]]
       }
-      if (!nzchar(selected_y) || !(selected_y %in% pc_choices) || identical(selected_y, selected_x)) {
+      if (!length(selected_y) || !(selected_y %in% pc_choices) || identical(selected_y, selected_x)) {
         selected_y <- if (length(pc_choices) > 1) pc_choices[[2]] else pc_choices[[1]]
       }
       shiny::updateSelectInput(session, "pc_x", choices = pc_choices, selected = selected_x)
@@ -154,59 +185,60 @@ mod_qc_server <- function(id, project_index, metadata, plot_settings = NULL) {
       }
     )
 
+    distance_matrix <- shiny::reactive({
+      build_distance_matrix(vst_matrix(), metadata(), top_n = top_n())
+    })
+    distance_annotations <- shiny::reactive({
+      annotations_for(input$distance_annotation_cols, colnames(distance_matrix()))
+    })
+    distance_appearance <- shiny::reactive({
+      style <- appearance()
+      configured <- c(style$cellheight, style$cellwidth)
+      size <- if (all(is.na(configured))) min(10, 3000 / max(1, nrow(distance_matrix()))) else min(configured, na.rm = TRUE)
+      style$cellheight <- size
+      style$cellwidth <- size
+      style
+    })
     output$distance_plot <- shiny::renderPlot({
-      project_obj <- project_index()
-      md <- metadata()
-      shiny::req(project_obj)
-      shiny::req(md)
-      vst_mat <- load_vst_matrix(project_obj)
-      shiny::req(vst_mat)
-      dmat <- build_distance_matrix(vst_mat, md, top_n = input$top_n)
+      dmat <- distance_matrix()
       shiny::req(dmat)
-      pheatmap::pheatmap(
-        dmat,
-        cluster_rows = TRUE,
-        cluster_cols = TRUE,
+      annotation_df <- distance_annotations()
+      sample_distances <- stats::as.dist(dmat)
+      do.call(pheatmap::pheatmap, c(list(
+        mat = dmat,
+        color = grDevices::colorRampPalette(rev(RColorBrewer::brewer.pal(9, "Blues")))(255),
+        clustering_distance_rows = sample_distances,
+        clustering_distance_cols = sample_distances,
+        annotation_row = annotation_df,
+        annotation_col = annotation_df,
+        annotation_colors = if (is.null(plot_settings)) NA else plot_settings$annotation_colors(annotation_df),
         show_colnames = TRUE,
         show_rownames = TRUE
-      )
-    })
+      ), distance_appearance()))
+    }, width = function() heatmap_plot_size(ncol(distance_matrix()), distance_appearance()$cellwidth, "auto"),
+       height = function() heatmap_plot_size(nrow(distance_matrix()), distance_appearance()$cellheight, 620))
 
+    topvar_matrix <- shiny::reactive({
+      build_topvar_heatmap_matrix(vst_matrix(), metadata(), top_n = top_n())
+    })
+    topvar_annotations <- shiny::reactive({
+      annotations_for(input$topvar_annotation_cols, colnames(topvar_matrix()))
+    })
     output$topvar_heatmap <- shiny::renderPlot({
-      project_obj <- project_index()
-      md <- metadata()
-      shiny::req(project_obj)
-      shiny::req(md)
-      vst_mat <- load_vst_matrix(project_obj)
-      shiny::req(vst_mat)
-      top_mat <- build_topvar_heatmap_matrix(vst_mat, md, top_n = input$top_n)
+      top_mat <- topvar_matrix()
       shiny::req(top_mat)
-      annotation_df <- NULL
-      selected_ann <- input$topvar_annotation_cols
-      if (!is.null(selected_ann) && length(selected_ann) > 0) {
-        sample_col <- if ("sample_id" %in% colnames(md)) "sample_id" else colnames(md)[[1]]
-        md_idx <- match(colnames(top_mat), as.character(md[[sample_col]]))
-        valid <- !is.na(md_idx)
-        if (any(valid)) {
-          top_mat <- top_mat[, valid, drop = FALSE]
-          md_idx <- md_idx[valid]
-          ann_cols <- selected_ann[selected_ann %in% colnames(md)]
-          if (length(ann_cols) > 0) {
-            annotation_df <- md[md_idx, ann_cols, drop = FALSE]
-            rownames(annotation_df) <- colnames(top_mat)
-          }
-        }
-      }
-      pheatmap::pheatmap(
-        row_zscore(top_mat),
+      annotation_df <- topvar_annotations()
+      do.call(pheatmap::pheatmap, c(list(
+        mat = row_zscore(top_mat),
         annotation_col = annotation_df,
         annotation_colors = if (is.null(plot_settings)) NA else plot_settings$annotation_colors(annotation_df),
         cluster_rows = TRUE,
         cluster_cols = TRUE,
         show_colnames = FALSE,
         show_rownames = FALSE
-      )
-    })
+      ), appearance()))
+    }, width = function() heatmap_plot_size(ncol(topvar_matrix()), appearance()$cellwidth, "auto"),
+       height = function() heatmap_plot_size(nrow(topvar_matrix()), appearance()$cellheight, 700))
 
     output$filtering_tbl <- shiny::renderTable({
       project_obj <- project_index()

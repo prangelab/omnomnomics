@@ -235,6 +235,7 @@ rule call_DE:
         resolved_de_config_files=config.get("DE_CONFIG_RESOLVED_FILES", []),
         resolved_de_config_json=config.get("DE_CONFIG_RESOLVED_JSON", "{}"),
         resolved_de_config_list_json=config.get("DE_CONFIG_RESOLVED_LIST_JSON", "[]"),
+        collectri_references=config.get("COLLECTRI_REFERENCES", {}),
         de_columns_resolved=config.get("DE_COLUMNS_RESOLVED", []),
         de_block_resolved=config.get("DE_BLOCK_RESOLVED", []),
     threads:
@@ -300,6 +301,7 @@ rule call_DE:
             if not os.path.isfile(template_path):
                 raise FileNotFoundError(f"DE template file not found: {template_path}")
             lfc_shrink_helper = Path(workflow_root, "R", "de_shared", "lfc_shrink.R").read_text(encoding="utf-8")
+            collectri_helper = Path(workflow_root, "R", "de_shared", "collectri.R").read_text(encoding="utf-8")
 
             analysis_scripts = []
             customization_scripts = []
@@ -385,6 +387,8 @@ rule call_DE:
                         else "NA_integer_"
                     ),
                     "__LFC_SHRINK_HELPER__": lfc_shrink_helper,
+                    "__COLLECTRI_HELPER__": collectri_helper,
+                    "__COLLECTRI_REFERENCES__": _r_string(json.dumps(params.collectri_references, sort_keys=True)),
                     "__SHRINK_ENABLED__": _r_bool(lfc_cfg.get("enabled", True)),
                     "__SHRINK_TYPE__": _r_string(str(lfc_cfg.get("type", "apeglm"))),
                     "__SHRINK_FOR_TABLES__": _r_bool(lfc_cfg.get("use_for_tables", True)),

@@ -2,6 +2,7 @@ mod_heatmap_ui <- function(id) {
   ns <- shiny::NS(id)
   shiny::tagList(
     shiny::h3("Heatmap"),
+    shiny::p("Uses the features selected by the DE Table filters. Adjust cell dimensions and the grid in Settings."),
     shiny::fluidRow(
       shiny::column(3, shiny::numericInput(ns("top_n"), "Top features", value = 50, min = 2, step = 1)),
       shiny::column(3, shiny::checkboxInput(ns("zscore_rows"), "Row z-score", value = TRUE)),
@@ -9,12 +10,15 @@ mod_heatmap_ui <- function(id) {
     ),
     shiny::selectInput(ns("annotation_cols"), "Annotation columns", choices = character(0), multiple = TRUE),
     shiny::verbatimTextOutput(ns("status")),
-    shiny::plotOutput(ns("heatmap_plot"), height = "700px")
+    shiny::tags$div(class = "explorer-heatmap-scroll", shiny::plotOutput(ns("heatmap_plot"), height = "auto"))
   )
 }
 
 mod_heatmap_server <- function(id, project_index, selected_contrast, filtered_table, metadata, plot_settings = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
+    top_n <- explorer_number(input, "top_n", 50, min = 2)
+    appearance <- if (is.null(plot_settings)) default_heatmap_appearance else plot_settings$heatmap_appearance
+    vst_matrix <- shiny::reactive(load_vst_matrix(project_index()))
     observe_annotation_choices <- shiny::observe({
       md <- metadata()
       if (is.null(md) || !ncol(md)) {
@@ -43,15 +47,20 @@ mod_heatmap_server <- function(id, project_index, selected_contrast, filtered_ta
         return(NULL)
       }
 
-      vst_mat <- load_vst_matrix(project_obj)
+      vst_mat <- vst_matrix()
       if (is.null(vst_mat) || !nrow(vst_mat)) {
         return(NULL)
       }
 
-      label_col <- resolve_gene_label_column(tbl)
-      labels <- resolve_heatmap_genes(tbl, vst_mat, top_n = input$top_n)
+      labels <- resolve_heatmap_genes(tbl, vst_mat, top_n = top_n(), include_singleton = TRUE)
       if (length(labels) < 2) {
-        return(list(mat = NULL, n_genes = 0L, n_samples = 0L, reason = paste0("No overlap between selected DE rows (first key column: ", label_col, ") and qc/vst_matrix.tsv rownames.")))
+        reason <- if (length(labels) == 1L) {
+          paste("Only one selected feature matches the VST matrix. A heatmap requires at least two features.",
+                "Relax the DE Table filters to include more features.")
+        } else {
+          "No overlap between selected DE rows and qc/vst_matrix.tsv row names."
+        }
+        return(list(mat = NULL, n_genes = length(labels), n_samples = 0L, reason = reason))
       }
 
       sub <- vst_mat[labels, , drop = FALSE]
@@ -97,19 +106,24 @@ mod_heatmap_server <- function(id, project_index, selected_contrast, filtered_ta
       paste0("Rendering ", hmd$n_genes, " features across ", hmd$n_samples, " samples.")
     })
 
-    output$heatmap_plot <- shiny::renderPlot({
-      hmd <- heatmap_data()
-      shiny::req(hmd)
-      shiny::req(hmd$mat)
-      pheatmap::pheatmap(
-        hmd$mat,
+    plot_heatmap <- function(hmd, destination = NA) {
+      do.call(pheatmap::pheatmap, c(list(
+        mat = hmd$mat,
         scale = "none",
         annotation_col = hmd$annotation_df,
         annotation_colors = if (is.null(plot_settings)) NA else plot_settings$annotation_colors(hmd$annotation_df),
         show_colnames = FALSE,
-        show_rownames = TRUE
-      )
-    })
+        show_rownames = TRUE,
+        filename = destination
+      ), appearance()))
+    }
+
+    output$heatmap_plot <- shiny::renderPlot({
+      hmd <- heatmap_data()
+      shiny::req(hmd$mat)
+      plot_heatmap(hmd)
+    }, width = function() heatmap_plot_size(ncol(heatmap_data()$mat), appearance()$cellwidth, "auto"),
+       height = function() heatmap_plot_size(nrow(heatmap_data()$mat), appearance()$cellheight, 700))
 
     output$download_heatmap <- shiny::downloadHandler(
       filename = function() {
@@ -126,16 +140,11 @@ mod_heatmap_server <- function(id, project_index, selected_contrast, filtered_ta
           grDevices::dev.off()
           return(invisible(NULL))
         }
-        grDevices::pdf(file, width = 10, height = 10)
-            pheatmap::pheatmap(
-              hmd$mat,
-              scale = "none",
-              annotation_col = hmd$annotation_df,
-              annotation_colors = if (is.null(plot_settings)) NA else plot_settings$annotation_colors(hmd$annotation_df),
-              show_colnames = FALSE,
-              show_rownames = TRUE
-            )
-        grDevices::dev.off()
+        # Shiny's temporary download path may have no PDF extension.
+        pdf <- tempfile(fileext = ".pdf")
+        on.exit(unlink(pdf), add = TRUE)
+        plot_heatmap(hmd, destination = pdf)
+        if (!file.copy(pdf, file, overwrite = TRUE)) stop("Could not write the heatmap PDF.")
         invisible(NULL)
       }
     )
