@@ -678,6 +678,9 @@ save_enrichment_plot <- function(plot_obj, out_path, width = 11, height = 8) {
   if (is.null(plot_obj)) {
     return(FALSE)
   }
+  if (inherits(plot_obj, "gglist")) {
+    plot_obj <- aplot::as.patchwork(plot_obj)
+  }
   if (!is.null(plot_obj$labels$title) && nzchar(as.character(plot_obj$labels$title))) {
     plot_obj$labels$title <- paste(strwrap(as.character(plot_obj$labels$title), width = 72), collapse = "\n")
   }
