@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnomnomics"
-version = "0.6.1"
-description = "Installable Snakemake application for modular RNA-seq, ATAC-seq, and ChIP-seq processing on HPC systems."
+version = "0.7.0"
+description = "Installable Snakemake application for modular RNA-seq, ATAC-seq, and ChIP-seq processing on Linux and HPC systems."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

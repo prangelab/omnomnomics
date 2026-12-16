@@ -2,13 +2,12 @@ cff-version: 1.2.0
 message: "If you use omnomnomics, please cite the archived software release and the accompanying publication."
 title: "omnomnomics"
 type: software
-version: 0.6.1
-date-released: 2026-11-19
+version: 0.7.0
 authors:
   - family-names: Prange
     given-names: Koen H.
 repository-code: "https://github.com/prangelab/omnomnomics"
-url: "https://github.com/prangelab/omnomnomics/releases/tag/0.6.1"
+url: "https://github.com/prangelab/omnomnomics/releases/tag/0.7.0"
 license: MIT
 keywords:
   - RNA-seq

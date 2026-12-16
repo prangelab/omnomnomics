@@ -9,25 +9,20 @@ development continues.
 
 ## Locked Linux environments
 
-This is the recommended installation route for the stable release.
-The [0.6.1 release](https://github.com/prangelab/omnomnomics/releases/tag/0.6.1)
-includes complete Linux x86-64 environment locks. Installed artifacts and
-regressions passed; see the
-[validation scope](../development/release-0.6.1/README.md).
-Clone the release tag to obtain its matching locks and helper scripts:
+Use the locks and helper scripts from the same
+[published release](https://github.com/prangelab/omnomnomics/releases) as
+the Omnomnomics source.
 
 ```bash
-git clone --branch 0.6.1 https://github.com/prangelab/omnomnomics.git
+git clone --branch 0.7.0 https://github.com/prangelab/omnomnomics.git
 cd omnomnomics
 git rev-parse HEAD
-# Expected: 61d47d66b828837747c7e445563db8a54da4b5f9
 ```
 
 In an existing checkout, save any local changes before using
-`git fetch origin tag 0.6.1` and `git checkout 0.6.1` instead.
-
-Review [lock provenance](https://github.com/prangelab/omnomnomics/blob/0.6.1/locks/linux-64/package_provenance.tsv)
-and the separately recorded annotation payloads before installation.
+`git fetch origin tag 0.7.0` and `git checkout 0.7.0` instead.
+Review `locks/linux-64/package_provenance.tsv` and the separate annotation
+payloads in `locks/bioconductor-data-payloads.json` before installation.
 
 After cloning the repository, choose a new environment root on storage
 appropriate for software installations, then create the isolated components:
@@ -47,8 +42,8 @@ The creation script verifies the lock checksums, refuses to modify an existing
 prefix, checks the complete installed Conda inventory, loads required R
 namespaces and verifies Python dependency consistency. Helper linking also
 verifies all three inventories. Normal pipeline runs activate only the main
-environment. The full pipeline requires Slurm; the environment locks alone do
-not configure the cluster or install reference data.
+environment. Choose [local execution](../operations/local.md) or
+[Slurm](../operations/slurm.md) and install the reference data separately.
 
 The locks are platform-specific and do not establish macOS or Windows support.
 The ordinary YAML specifications below are useful for development and other

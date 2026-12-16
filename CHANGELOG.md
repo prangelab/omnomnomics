@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.7.0
+
+- Run RNA, ATAC and ChIP locally on Linux x86-64 with per-run CPU, memory
+  and concurrent-job budgets. Automatic executor selection uses Slurm when
+  available.
+- Use Salmon transcript quantification followed by gene-level DESeq2 with
+  tximport as an optional RNA route.
+- Open completed results in the standalone Differential Explorer for Apple
+  Silicon macOS, Windows x64 or Linux x86-64.
+- Explore improved PCA symbols, heatmap annotations and controls, multiple
+  boxplots, signed decoupleR contrast plots and per-sample activity heatmaps.
+  Volcano plots include all features with valid plot values.
+- Use checksum-pinned CollecTRI snapshots for offline TF activity analysis
+  and export the complete per-term GSEA figure to PDF.
+- Improve workflow monitoring, HISAT2 index access, BAM dependencies and
+  DESeq2 fold-change shrinkage after outlier replacement.
+
 ## 0.6.1 - 2026-11-19
 
 Published as [0.6.1](https://github.com/prangelab/omnomnomics/releases/tag/0.6.1).
