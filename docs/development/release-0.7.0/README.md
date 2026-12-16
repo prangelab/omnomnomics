@@ -1,8 +1,9 @@
-# Omnomnomics 0.7.0 release candidate
+# Omnomnomics 0.7.0 release
 
-The author publishes tag `0.7.0` on the release metadata commit. Use
-[RELEASE_NOTES.md](RELEASE_NOTES.md) for the GitHub release description and
-upload the verified files listed in the handoff's `SHA256SUMS`.
+The [v0.7.0 release](https://github.com/prangelab/omnomnomics/releases/tag/v0.7.0) points to
+the release metadata commit. The release page contains the verified assets
+and their `SHA256SUMS`. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the
+release description.
 
 ## Release assets
 

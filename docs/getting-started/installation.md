@@ -9,18 +9,17 @@ development continues.
 
 ## Locked Linux environments
 
-Use the locks and helper scripts from the same
-[published release](https://github.com/prangelab/omnomnomics/releases) as
-the Omnomnomics source.
+Use the [v0.7.0 release](https://github.com/prangelab/omnomnomics/releases/tag/v0.7.0)
+with its matching locks and helper scripts.
 
 ```bash
-git clone --branch 0.7.0 https://github.com/prangelab/omnomnomics.git
+git clone --branch v0.7.0 https://github.com/prangelab/omnomnomics.git
 cd omnomnomics
 git rev-parse HEAD
 ```
 
 In an existing checkout, save any local changes before using
-`git fetch origin tag 0.7.0` and `git checkout 0.7.0` instead.
+`git fetch origin tag v0.7.0` and `git checkout v0.7.0` instead.
 Review `locks/linux-64/package_provenance.tsv` and the separate annotation
 payloads in `locks/bioconductor-data-payloads.json` before installation.
 

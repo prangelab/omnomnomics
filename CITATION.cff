@@ -7,7 +7,7 @@ authors:
   - family-names: Prange
     given-names: Koen H.
 repository-code: "https://github.com/prangelab/omnomnomics"
-url: "https://github.com/prangelab/omnomnomics/releases/tag/0.7.0"
+url: "https://github.com/prangelab/omnomnomics/releases/tag/v0.7.0"
 license: MIT
 keywords:
   - RNA-seq

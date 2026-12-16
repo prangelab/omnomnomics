@@ -36,12 +36,12 @@ The packaged `color_data_for_hubs` directory is intended as a read-only source o
 
 ### Stable release (recommended)
 
-Install a [published GitHub release](https://github.com/prangelab/omnomnomics/releases)
+Install the [v0.7.0 release](https://github.com/prangelab/omnomnomics/releases/tag/v0.7.0)
 with its matching Linux x86-64 environment locks and verification scripts.
 Clone the release tag and record the commit with your results.
 
 ```bash
-git clone --branch 0.7.0 https://github.com/prangelab/omnomnomics.git path/to/install/omnomnomics
+git clone --branch v0.7.0 https://github.com/prangelab/omnomnomics.git path/to/install/omnomnomics
 cd path/to/install/omnomnomics
 git rev-parse HEAD
 ```
@@ -657,7 +657,7 @@ Common step-12 config errors:
 
 The Differential Explorer opens completed RNA, ATAC and ChIP differential
 results. Standalone packages for Apple Silicon macOS, Windows x64 and Linux
-x86-64 are available in the [GitHub releases](https://github.com/prangelab/omnomnomics/releases).
+x86-64 are available in the [v0.7.0 release assets](https://github.com/prangelab/omnomnomics/releases/tag/v0.7.0).
 See the [desktop installation guide](docs/guides/differential-explorer.md#standalone-desktop-download).
 
 Typical workflow:
