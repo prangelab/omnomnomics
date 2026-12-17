@@ -8,11 +8,15 @@
 #=============================================
 import csv
 import glob
+import math
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
-from shlex import quote
+from pathlib import Path
+from shlex import join, quote
 
 from omnomnomics.peak_annotation import build_gtf_annotation_sources
 from omnomnomics.chromosomes import filter_primary_bed, read_reference_fai
@@ -463,80 +467,90 @@ rule peak_qc:
                 "complexity_sampling_fraction": sampling["complexity_sampling_fraction"],
             }
 
+        def spp_metric(value):
+            try:
+                return value if math.isfinite(float(value)) else "NA"
+            except ValueError:
+                return "NA"
+
         def calculate_cross_correlation_metrics(bam_path, output_dir, sample_name):
-            crosscorr_prefix = os.path.join(output_dir, sample_name)
-            crosscorr_table = f"{crosscorr_prefix}.cross_correlation.tsv"
-            crosscorr_pdf = f"{crosscorr_prefix}.cross_correlation.pdf"
+            table = Path(output_dir) / f"{sample_name}.cross_correlation.tsv"
+            pdf = Path(output_dir) / f"{sample_name}.cross_correlation.pdf"
+            metrics = {
+                "est_frag_len": "NA",
+                "nsc": "NA",
+                "rsc": "NA",
+                "crosscorr_table": "",
+                "crosscorr_pdf": "",
+                "spp_status": "run_spp.R_not_found",
+                "spp_input_alignments": "",
+                "spp_counted_alignments": "",
+                "spp_max_alignments": "",
+                "spp_sampling_fraction": "",
+            }
             if not shutil.which("run_spp.R"):
                 log_once(logfile, "step13.run_spp_missing", "run_spp.R not found on PATH. NSC/RSC metrics will be reported as missing.", "PHANTOMPEAKQUALTOOLS")
-                return {
-                    "est_frag_len": "",
-                    "nsc": "",
-                    "rsc": "",
-                    "crosscorr_table": "",
-                    "crosscorr_pdf": "",
-                    "spp_status": "run_spp.R_not_found",
-                    "spp_input_alignments": "",
-                    "spp_counted_alignments": "",
-                    "spp_max_alignments": "",
-                    "spp_sampling_fraction": "",
-                }
+                table.unlink(missing_ok=True)
+                pdf.unlink(missing_ok=True)
+                return metrics
 
-            max_alignments = int(config.get("SPP_MAX_READS", 10000000) or 0)
-            if max_alignments < 0:
-                max_alignments = 0
-            run_spp_command = (
-                f"run_spp.R -c={{spp_bam}} -savp={quote(crosscorr_pdf)} "
-                f"-out={quote(crosscorr_table)} -p={threads} -rf"
-            )
-            with tempfile.TemporaryDirectory(prefix="omnomnomics_spp_qc_") as tmpdir:
+            max_alignments = max(0, int(config.get("SPP_MAX_READS", 10000000) or 0))
+            with (
+                tempfile.TemporaryDirectory(prefix="omnomnomics_spp_bam_") as bam_dir,
+                tempfile.TemporaryDirectory(prefix=".spp-", dir=output_dir) as result_dir,
+            ):
                 spp_input = prepare_sampled_bam_for_qc(
-                    bam_path,
-                    tmpdir,
-                    sample_name,
-                    max_alignments,
-                    filter_flags="2820",
-                    seed=17,
+                    bam_path, bam_dir, sample_name, max_alignments, filter_flags="2820", seed=17,
                 )
+                for key in ("input_alignments", "counted_alignments", "max_alignments", "sampling_fraction"):
+                    metrics[f"spp_{key}"] = spp_input[key]
                 log_it(
                     logfile,
-                    "SPP sampling for "
-                    f"{sample_name}: input_alignments={spp_input['input_alignments']}, "
-                    f"counted_alignments={spp_input['counted_alignments']}, "
-                    f"max_alignments={spp_input['max_alignments']}, "
-                    f"fraction={spp_input['sampling_fraction']:.9f}"
+                    f"SPP sampling for {sample_name}: input_alignments={spp_input['input_alignments']}, "
+                    f"counted_alignments={spp_input['counted_alignments']}, max_alignments={max_alignments}, "
+                    f"fraction={spp_input['sampling_fraction']:.9f}",
                 )
-                formatted_command = run_spp_command.format(spp_bam=quote(spp_input["bam_path"]))
-                log_it(logfile, formatted_command, "PHANTOMPEAKQUALTOOLS COMMAND")
-                shell(formatted_command)
+                staged_table = Path(result_dir) / table.name
+                staged_pdf = Path(result_dir) / pdf.name
+                if not spp_input["counted_alignments"]:
+                    metrics["spp_status"] = "no_eligible_alignments"
+                else:
+                    command = [
+                        "run_spp.R", f"-c={spp_input['bam_path']}", f"-savp={staged_pdf}",
+                        f"-out={staged_table}", f"-p={threads}", "-rf",
+                    ]
+                    log_it(logfile, join(command), "PHANTOMPEAKQUALTOOLS COMMAND")
+                    result = subprocess.run(command, stderr=subprocess.PIPE, text=True, errors="replace")
+                    if result.stderr:
+                        print(result.stderr, end="", file=sys.stderr)
+                    if result.returncode:
+                        # run_spp.R can reach its final QC check with no phantom-peak coefficient.
+                        missing_score = re.search(
+                            r"(?m)^Error in if [^\n]*crosscorr\$rel[.]phantom[.]coeff[^\n]*\n"
+                            r"[ \t]+argument is of length zero[ \t]*$",
+                            result.stderr,
+                        )
+                        if result.returncode != 1 or not missing_score:
+                            result.check_returncode()
+                        metrics["spp_status"] = "not_computable"
+                    else:
+                        with staged_table.open() as handle:
+                            line = next((line.strip() for line in handle if line.strip() and not line.startswith("#")), "")
+                        parts = [part.strip() for part in line.split("\t" if "\t" in line else ",")]
+                        parts.extend([""] * (10 - len(parts)))
+                        metrics.update(est_frag_len=parts[2] or "NA", nsc=spp_metric(parts[8]), rsc=spp_metric(parts[9]))
+                        metrics["spp_status"] = "parsed" if "NA" not in (metrics["nsc"], metrics["rsc"]) else "unparseable_output"
+                        for kind, staged, destination in (("table", staged_table, table), ("pdf", staged_pdf, pdf)):
+                            if staged.is_file():
+                                staged.replace(destination)
+                                metrics[f"crosscorr_{kind}"] = str(destination)
 
-            metrics_line = ""
-            with open(crosscorr_table) as handle:
-                for line in handle:
-                    line = line.strip()
-                    if line and not line.startswith("#"):
-                        metrics_line = line
-                        break
-
-            parts = [part.strip() for part in metrics_line.split("\t")] if "\t" in metrics_line else [part.strip() for part in metrics_line.split(",")]
-            est_frag_len = parts[2] if len(parts) > 2 else ""
-            nsc = parts[8] if len(parts) > 8 else ""
-            rsc = parts[9] if len(parts) > 9 else ""
-            spp_status = "parsed" if nsc and rsc else "unparseable_output"
-            if spp_status != "parsed":
-                log_it(logfile, f"Could not parse NSC/RSC from run_spp.R output for {sample_name}: {crosscorr_table}")
-            return {
-                "est_frag_len": est_frag_len,
-                "nsc": nsc,
-                "rsc": rsc,
-                "crosscorr_table": crosscorr_table,
-                "crosscorr_pdf": crosscorr_pdf,
-                "spp_status": spp_status,
-                "spp_input_alignments": spp_input["input_alignments"],
-                "spp_counted_alignments": spp_input["counted_alignments"],
-                "spp_max_alignments": spp_input["max_alignments"],
-                "spp_sampling_fraction": spp_input["sampling_fraction"],
-            }
+            for kind, destination in (("table", table), ("pdf", pdf)):
+                if not metrics[f"crosscorr_{kind}"]:
+                    destination.unlink(missing_ok=True)
+            if metrics["spp_status"] != "parsed":
+                log_it(logfile, f"SPP scores unavailable for {sample_name}: {metrics['spp_status']}.")
+            return metrics
 
         def calculate_peak_qc_metrics(peak_bed, bam_files):
             with tempfile.TemporaryDirectory(prefix="omnomnomics_peak_qc_") as tmpdir:

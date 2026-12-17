@@ -47,5 +47,9 @@ failures without changing downstream samples. `drop` excludes flagged samples
 from counting and differential analysis. `strict` stops the workflow if any
 sample fails the configured thresholds.
 
+Peak QC records NSC and RSC as `NA` when SPP cannot calculate cross-correlation
+scores. The sample QC table records the reason, and the gate handles missing
+scores using the selected mode. Unexpected SPP execution errors stop the step.
+
 Install the IDR helper for the default strategy and the SPP helper when NSC/RSC
 metrics or SPP gate decisions are required.
