@@ -42,14 +42,18 @@ near 250 bp. It writes all candidate scores and the selected parameters under
 
 ## SPP quality gate
 
-`--spp-gate none` disables decisions based on NSC/RSC. `warn` records threshold
-failures without changing downstream samples. `drop` excludes flagged samples
-from counting and differential analysis. `strict` stops the workflow if any
-sample fails the configured thresholds.
+When SPP cannot calculate cross-correlation scores, peak QC reports NSC and
+RSC as `NA` and records the reason in the sample QC table. FRiP and the other
+QC metrics are still calculated. Unexpected SPP execution errors stop the step.
 
-Peak QC records NSC and RSC as `NA` when SPP cannot calculate cross-correlation
-scores. The sample QC table records the reason, and the gate handles missing
-scores using the selected mode. Unexpected SPP execution errors stop the step.
+The gate flags missing scores as well as scores below the QC thresholds.
+
+| `--spp-gate` | Behavior for flagged samples |
+| --- | --- |
+| `none` | Report QC without acting on the flags. |
+| `warn` (default) | Log a warning and keep the samples. |
+| `drop` | Exclude flagged samples from downstream counting and differential analysis. |
+| `strict` | Stop the workflow after writing the QC tables. |
 
 Install the IDR helper for the default strategy and the SPP helper when NSC/RSC
 metrics or SPP gate decisions are required.

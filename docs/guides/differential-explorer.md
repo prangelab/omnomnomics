@@ -22,6 +22,31 @@ settings. On Linux and Windows, **Stop Explorer** or closing the last Explorer
 tab ends the local backend. The desktop packages open existing results. To
 generate results, install the [pipeline environment](../getting-started/installation.md).
 
+## Browse an analysis
+
+1. Open a completed project folder or its `DE_calling` folder. On macOS, use
+   **File → Open Project**. In the browser on Windows or Linux, enter the path
+   under **Project** and select **Load project**. Then choose an **Analysis**
+   and **Contrast** in the sidebar.
+2. Start in **QC** to inspect the PCA and sample-distance heatmap. In
+   **Settings**, choose a metadata column under **Sample grouping** and select a
+   palette preset, a custom gradient, or individual group colours. The colours
+   are shared by PCA, boxplots, and heatmap annotations that use that grouping.
+   Use **Point size** to adjust the PCA symbols. The heatmap settings control
+   cell size and grid lines.
+3. In **DE Table**, use the adjusted p-value and fold-change filters or search
+   for a feature. **Heatmap** and **Boxplots** use the filtered features.
+   Add metadata annotations in **Heatmap** or choose **Top N** or
+   **Custom features** in **Boxplots** to display several features at once.
+   **Volcano** shows all features with usable plot values and has its own
+   significance cutoffs.
+4. Open **Enrichment** to see separate ORA plots for up- and downregulated
+   features and separate GSEA plots by collection. When available, decoupleR
+   shows signed regulator activity for the contrast. Enable **Include decoupleR
+   all-genes outputs** to view the sample-level activity heatmaps.
+5. Use **Download Filtered TSV** in **DE Table** to export the filtered rows or
+   the PDF button in a plot tab to export the figure.
+
 ## Command-line launcher
 
 From the main environment:

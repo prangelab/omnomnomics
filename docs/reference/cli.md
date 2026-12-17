@@ -20,7 +20,7 @@ omnomnomics genomes --help
 | `-j`, `--mode` | `auto`, `all`, a range, or a comma-separated selection |
 | `-m`, `--metadata` | tabular metadata whose first column is `filename` |
 | `-T`, `--trim-tool` | `skewer` or `fastp`; default is Skewer |
-| `-M`, `--map-tool` | RNA mapper: HISAT2, STAR, or the lab-specific, multimapping-permissive STAR-TE preset |
+| `-M`, `--map-tool` | Step 3 method. HISAT2 is the default. RNA also supports STAR, the multimapping-permissive STAR-TE preset, and [Salmon quantification](../assays/rna.md#transcript-based-quantification-with-salmon). |
 | `--execution` | `auto` (default), `slurm`, or `local` on Linux x86-64 |
 | `--local-cores` | total threads for concurrent local jobs |
 | `--local-memory` | total local memory budget, such as `48GiB` |
@@ -60,3 +60,15 @@ defaults, and monitoring.
 | `--de-out-dir` | output subtree for one DE analysis |
 
 See the assay pages for ATAC/ChIP peak and broad-mode options.
+
+## Salmon RNA quantification
+
+| Option | Purpose |
+| --- | --- |
+| `-M salmon` | select transcript quantification followed by gene-level analysis with tximport |
+| `--rna-quant-prefix` | prefix of the optional locked RNA quantification environment |
+| `--salmon-reference` | path to the prepared `reference.json` when selecting among multiple indexes |
+| `--salmon-library-type` | Salmon library type for the RNA library protocol |
+
+See the [RNA guide](../assays/rna.md#transcript-based-quantification-with-salmon)
+for environment setup, index preparation, and supported step ranges.

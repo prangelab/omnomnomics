@@ -105,9 +105,12 @@ with bin-size and merge-gap controls for signals that do not form discrete
 domains. These modes change the feature definition used for counting and
 differential analysis; they are not merely plotting choices.
 
-The SPP gate has the same behavior as for ATAC: `none` disables gating, `warn`
-reports flags, `drop` removes flagged samples from downstream analysis, and
-`strict` aborts on any threshold failure.
+If SPP cannot calculate cross-correlation scores, ChIP peak QC records NSC and
+RSC as `NA` and records the reason in the sample QC table. FRiP and the other
+QC metrics are still calculated. The selected
+[SPP gate](atac.md#spp-quality-gate) determines whether to report the flag,
+warn and keep the sample, exclude it downstream, or stop after writing the QC
+tables.
 
 ## Differential testing regions
 
