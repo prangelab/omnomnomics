@@ -1,0 +1,1 @@
+Omnomnomics 0.7.1 fixes a peak-QC failure in ATAC-seq and ChIP-seq. When SPP cannot calculate cross-correlation scores, peak QC reports them as unavailable and applies the selected SPP gate. FRiP and the other QC metrics remain available.

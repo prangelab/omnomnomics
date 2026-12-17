@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.7.1
+
+- Record unavailable SPP cross-correlation scores as `NA` during ATAC-seq
+  and ChIP-seq peak QC. The selected SPP gate handles the missing scores,
+  and other QC metrics remain available.
+
 ## 0.7.0
 
 - Run RNA, ATAC and ChIP locally on Linux x86-64 with per-run CPU, memory
